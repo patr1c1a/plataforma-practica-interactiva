@@ -139,6 +139,34 @@ class TestWebRoutes(unittest.TestCase):
         self.assertEqual(second_response.status_code, 429)
 
     @patch("web.app.routers.exercises.run_tests")
+    def test_run_exercise_endpoint_rate_limit_renders_result_fragment_for_htmx(self, run_tests_mock) -> None:
+        run_tests_mock.return_value = {
+            "status": "pass",
+            "failed_cases": [],
+            "raw_output": "ok",
+        }
+
+        with patch.object(exercises_router_module, "RUN_RATE_LIMIT_MAX_REQUESTS", 1):
+            first_response = self.client.post(
+                "/exercises/numeros/menor/run",
+                data={"code": "def menor(numero1, numero2): return numero1"},
+                headers={"hx-request": "true"},
+            )
+            second_response = self.client.post(
+                "/exercises/numeros/menor/run",
+                data={"code": "def menor(numero1, numero2): return numero1"},
+                headers={"hx-request": "true"},
+            )
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 200)
+        self.assertIn('data-status="error"', second_response.text)
+        self.assertIn(
+            "Demasiados intentos de ejecución seguidos. Reintenta en unos segundos.",
+            second_response.text,
+        )
+
+    @patch("web.app.routers.exercises.run_tests")
     def test_run_exercise_endpoint_cooldown_returns_429_before_rate_limit(self, run_tests_mock) -> None:
         run_tests_mock.return_value = {
             "status": "pass",
@@ -160,7 +188,10 @@ class TestWebRoutes(unittest.TestCase):
 
         self.assertEqual(first_response.status_code, 200)
         self.assertEqual(second_response.status_code, 429)
-        self.assertIn("Reintenta en aproximadamente", second_response.text)
+        self.assertIn(
+            "Demasiados intentos de ejecución seguidos. Reintenta en unos segundos.",
+            second_response.text,
+        )
         self.assertEqual(run_tests_mock.call_count, 1)
 
     def test_cooldown_rejection_does_not_consume_rate_limit_budget(self) -> None:
@@ -186,7 +217,10 @@ class TestWebRoutes(unittest.TestCase):
         self.assertEqual(first_status, 200)
         self.assertFalse(second_allowed)
         self.assertEqual(second_status, 429)
-        self.assertIn("Reintenta en aproximadamente", second_message or "")
+        self.assertIn(
+            "Demasiados intentos de ejecución seguidos. Reintenta en unos segundos.",
+            second_message or "",
+        )
         self.assertTrue(third_allowed)
         self.assertEqual(third_status, 200)
 

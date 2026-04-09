@@ -101,6 +101,9 @@ RUN_RATE_LIMIT_MAX_TRACKED_CLIENTS = _get_int_env(
     "RUN_RATE_LIMIT_MAX_TRACKED_CLIENTS",
     2000 if IS_PRODUCTION_ENVIRONMENT else 5000,
 )
+RUN_TOO_MANY_ATTEMPTS_MESSAGE = (
+    "Demasiadas ejecuciones en poco tiempo. Espera unos segundos antes de volver a ejecutar."
+)
 
 _run_rate_limit_lock = Lock()
 _run_requests_by_client: dict[str, deque[float]] = {}
@@ -110,7 +113,6 @@ _run_inflight_executions = 0
 
 
 def parse_problem_description(docstring: str | None) -> dict:
-    # Backward-compatible wrapper used by existing tests/imports.
     return problem_description_parser.parse(docstring)
 
 
@@ -137,7 +139,6 @@ def _get_client_identifier(request: Request) -> str:
     if not TRUST_X_FORWARDED_FOR:
         return remote_host
 
-    # Only trust forwarded headers when the immediate peer is a trusted proxy.
     if remote_host not in TRUSTED_PROXY_IPS:
         return remote_host
 
@@ -218,12 +219,10 @@ def _try_start_execution(client_id: str) -> tuple[bool, int, str | None]:
             if last_started_at is not None:
                 retry_after_seconds = RUN_COOLDOWN_SECONDS - (now - last_started_at)
                 if retry_after_seconds > 0:
-                    retry_after_display = max(1, int(retry_after_seconds) + 1)
                     return (
                         False,
                         429,
-                        "Espera unos segundos antes de volver a ejecutar. "
-                        f"Reintenta en aproximadamente {retry_after_display} segundos.",
+                        RUN_TOO_MANY_ATTEMPTS_MESSAGE,
                     )
 
         request_times = _run_requests_by_client.setdefault(client_id, deque())
@@ -236,7 +235,7 @@ def _try_start_execution(client_id: str) -> tuple[bool, int, str | None]:
             return (
                 False,
                 429,
-                "Demasiadas ejecuciones en poco tiempo. Intenta nuevamente en un minuto.",
+                RUN_TOO_MANY_ATTEMPTS_MESSAGE,
             )
 
         request_times.append(now)
@@ -420,6 +419,20 @@ def run_exercise(
     client_id = _get_client_identifier(request)
     can_start, status_code, error_message = _try_start_execution(client_id)
     if not can_start:
+        if status_code == 429 and request.headers.get("hx-request") == "true":
+            return templates.TemplateResponse(
+                request,
+                "fragments/execution_result.html",
+                {
+                    "request": request,
+                    "result": {
+                        "status": "error",
+                        "failed_cases": [],
+                        "raw_output": error_message or RUN_TOO_MANY_ATTEMPTS_MESSAGE,
+                    },
+                },
+                status_code=200,
+            )
         return HTMLResponse(status_code=status_code, content=error_message or "Error")
 
     try:
