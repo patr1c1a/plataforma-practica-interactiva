@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 import re
+import itertools
 
 try:
     from fastapi.testclient import TestClient
@@ -136,6 +137,58 @@ class TestWebRoutes(unittest.TestCase):
 
         self.assertEqual(first_response.status_code, 200)
         self.assertEqual(second_response.status_code, 429)
+
+    @patch("web.app.routers.exercises.run_tests")
+    def test_run_exercise_endpoint_cooldown_returns_429_before_rate_limit(self, run_tests_mock) -> None:
+        run_tests_mock.return_value = {
+            "status": "pass",
+            "failed_cases": [],
+            "raw_output": "ok",
+        }
+
+        with patch.object(exercises_router_module, "RUN_COOLDOWN_SECONDS", 5):
+            first_response = self.client.post(
+                "/exercises/numeros/menor/run",
+                data={"code": "def menor(numero1, numero2): return numero1"},
+                headers={"x-forwarded-for": "203.0.113.10"},
+            )
+            second_response = self.client.post(
+                "/exercises/numeros/menor/run",
+                data={"code": "def menor(numero1, numero2): return numero1"},
+                headers={"x-forwarded-for": "203.0.113.10"},
+            )
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 429)
+        self.assertIn("Reintenta en aproximadamente", second_response.text)
+        self.assertEqual(run_tests_mock.call_count, 1)
+
+    def test_cooldown_rejection_does_not_consume_rate_limit_budget(self) -> None:
+        monotonic_values = itertools.chain([100.0, 101.0, 106.0], itertools.repeat(107.0))
+        with (
+            patch.object(exercises_router_module, "RUN_COOLDOWN_SECONDS", 5),
+            patch.object(exercises_router_module, "RUN_RATE_LIMIT_MAX_REQUESTS", 2),
+            patch("web.app.routers.exercises.time.monotonic", side_effect=lambda: next(monotonic_values)),
+        ):
+            first_allowed, first_status, _ = exercises_router_module._try_start_execution(
+                "client-1"
+            )
+            exercises_router_module._finish_execution()
+            second_allowed, second_status, second_message = (
+                exercises_router_module._try_start_execution("client-1")
+            )
+            third_allowed, third_status, _ = exercises_router_module._try_start_execution(
+                "client-1"
+            )
+            exercises_router_module._finish_execution()
+
+        self.assertTrue(first_allowed)
+        self.assertEqual(first_status, 200)
+        self.assertFalse(second_allowed)
+        self.assertEqual(second_status, 429)
+        self.assertIn("Reintenta en aproximadamente", second_message or "")
+        self.assertTrue(third_allowed)
+        self.assertEqual(third_status, 200)
 
     @patch("web.app.routers.exercises.run_tests")
     def test_run_exercise_endpoint_rejects_oversized_body_with_413(self, run_tests_mock) -> None:

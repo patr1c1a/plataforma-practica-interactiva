@@ -244,6 +244,10 @@ Solo se deberá volver a correr este comando si se modifica web/sandbox_runner/D
   - si vale `0`, `false` o `no`, deshabilita temporalmente `/run` y responde `503`
   - útil como kill switch operativo sin redeploy de código
 - Límite de requests de ejecución por cliente:
+  - `RUN_COOLDOWN_SECONDS`:
+    - default local/dev: `0`
+    - default producción: `3`
+    - impone una espera mínima entre ejecuciones aceptadas del mismo cliente/IP
   - `RUN_RATE_LIMIT_WINDOW_SECONDS` (default `60`)
   - `RUN_RATE_LIMIT_MAX_REQUESTS`:
     - default local/dev: `20`
@@ -277,6 +281,7 @@ Valores recomendados:
 - `EXECUTION_ALLOW_LOCAL_IN_PROD=true`
 - `EXECUTION_ENABLED=true`
 - `RUN_MAX_CONCURRENT_EXECUTIONS=1`
+- `RUN_COOLDOWN_SECONDS=3`
 - `RUN_RATE_LIMIT_WINDOW_SECONDS=60`
 - `RUN_RATE_LIMIT_MAX_REQUESTS=8`
 - `RUN_RATE_LIMIT_MAX_TRACKED_CLIENTS=2000`

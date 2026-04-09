@@ -89,6 +89,10 @@ RUN_RATE_LIMIT_MAX_REQUESTS = _get_int_env(
     "RUN_RATE_LIMIT_MAX_REQUESTS",
     8 if IS_PRODUCTION_ENVIRONMENT else 20,
 )
+RUN_COOLDOWN_SECONDS = _get_int_env(
+    "RUN_COOLDOWN_SECONDS",
+    3 if IS_PRODUCTION_ENVIRONMENT else 0,
+)
 RUN_MAX_CONCURRENT_EXECUTIONS = _get_int_env(
     "RUN_MAX_CONCURRENT_EXECUTIONS",
     1 if IS_PRODUCTION_ENVIRONMENT else 4,
@@ -100,6 +104,7 @@ RUN_RATE_LIMIT_MAX_TRACKED_CLIENTS = _get_int_env(
 
 _run_rate_limit_lock = Lock()
 _run_requests_by_client: dict[str, deque[float]] = {}
+_run_last_started_by_client: dict[str, float] = {}
 _run_inflight_lock = Lock()
 _run_inflight_executions = 0
 
@@ -176,6 +181,31 @@ def _cleanup_stale_rate_limit_entries(now: float) -> None:
     for client_id, _ in oldest_clients:
         _run_requests_by_client.pop(client_id, None)
 
+    if RUN_COOLDOWN_SECONDS <= 0:
+        _run_last_started_by_client.clear()
+        return
+
+    cooldown_cutoff = now - RUN_COOLDOWN_SECONDS
+    stale_cooldown_clients = [
+        client_id
+        for client_id, last_started_at in _run_last_started_by_client.items()
+        if last_started_at <= cooldown_cutoff
+    ]
+    for client_id in stale_cooldown_clients:
+        _run_last_started_by_client.pop(client_id, None)
+
+    tracked_cooldown_clients = len(_run_last_started_by_client)
+    if tracked_cooldown_clients <= RUN_RATE_LIMIT_MAX_TRACKED_CLIENTS:
+        return
+
+    cooldown_overflow = tracked_cooldown_clients - RUN_RATE_LIMIT_MAX_TRACKED_CLIENTS
+    oldest_cooldown_clients = sorted(
+        _run_last_started_by_client.items(),
+        key=lambda item: item[1],
+    )[:cooldown_overflow]
+    for client_id, _ in oldest_cooldown_clients:
+        _run_last_started_by_client.pop(client_id, None)
+
 
 def _try_start_execution(client_id: str) -> tuple[bool, int, str | None]:
     now = time.monotonic()
@@ -183,6 +213,19 @@ def _try_start_execution(client_id: str) -> tuple[bool, int, str | None]:
 
     with _run_rate_limit_lock:
         _cleanup_stale_rate_limit_entries(now)
+        if RUN_COOLDOWN_SECONDS > 0:
+            last_started_at = _run_last_started_by_client.get(client_id)
+            if last_started_at is not None:
+                retry_after_seconds = RUN_COOLDOWN_SECONDS - (now - last_started_at)
+                if retry_after_seconds > 0:
+                    retry_after_display = max(1, int(retry_after_seconds) + 1)
+                    return (
+                        False,
+                        429,
+                        "Espera unos segundos antes de volver a ejecutar. "
+                        f"Reintenta en aproximadamente {retry_after_display} segundos.",
+                    )
+
         request_times = _run_requests_by_client.setdefault(client_id, deque())
         cutoff = now - RUN_RATE_LIMIT_WINDOW_SECONDS
 
@@ -197,6 +240,7 @@ def _try_start_execution(client_id: str) -> tuple[bool, int, str | None]:
             )
 
         request_times.append(now)
+        _run_last_started_by_client[client_id] = now
         appended_timestamp = True
 
     with _run_inflight_lock:
@@ -231,6 +275,7 @@ def _finish_execution() -> None:
 def _reset_run_guards_for_tests() -> None:
     with _run_rate_limit_lock:
         _run_requests_by_client.clear()
+        _run_last_started_by_client.clear()
 
     with _run_inflight_lock:
         global _run_inflight_executions
