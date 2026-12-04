@@ -9,6 +9,10 @@ El proyecto está diseñado para cumplir dos objetivos:
 
 El foco del proyecto está puesto en el razonamiento algorítmico, la lectura de errores reales y la práctica cercana a un entorno profesional, evitando abstracciones innecesarias, dependencias externas y ayudas automáticas.
 
+## Reportar bugs
+
+Si encontraste un problema con el funcionamiento de la plataforma, [reportalo acá](https://github.com/patr1c1a/plataforma-practica-interactiva/issues/new?template=bug_report.md).
+
 ## Filosofía del proyecto
 
 - Servir como continuación práctica del curso introductorio ofrecido en el canal "Programación Desde Cero".
