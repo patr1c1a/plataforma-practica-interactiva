@@ -4,7 +4,7 @@
 
 This project is a tool you can use to practise programming challenges (or exercises) for beginners, using Python 3.
 
-It is designed to be the practical continuation of the free introductory programming course on the YouTube channel "Programación Desde Cero", and a preliminary step before tackling more complex exercises such as those in the book "[24 Días, 24 Desafíos de Código](https://patriciaemiguel.com/libro24desafios/)".
+It is designed to be the practical continuation of the free introductory programming course on the YouTube channel "Programación Desde Cero", and a preliminary step before tackling more complex exercises such as those in the book "[24 Días, 24 Desafíos de Código](https://www.patriciaemiguel.com/aula/24-dias-24-desafios-de-codigo/)".
 
 The tool does not require an internet connection (it can be run completely offline). You just need to have Python installed and use a text editor (or an IDE) to solve the exercises, and a terminal to run the tests that verify them.
 
