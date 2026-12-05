@@ -6,7 +6,7 @@ Add an optional, beginner-friendly error explainer to the **web** coding workflo
 
 The offline downloadable exercises remain unchanged and continue to work without network access.
 
-## Repository findings
+## Repository details
 
 - The web app is FastAPI (`web/main.py`) with exercise routes in `web/app/routers/exercises.py` and services in `web/app/services/`.
 - The exercise page is `web/templates/fragments/exercise_detail.html`. Its CodeMirror editor submits code to `POST /exercises/{category}/{function_name}/run` using HTMX; the result is swapped into `#result`.
@@ -15,7 +15,7 @@ The offline downloadable exercises remain unchanged and continue to work without
 - Existing run protections in `exercises.py` are in-memory, per-client rate/cooldown and concurrency limits. `main.py` also limits `/run` request bodies. These controls protect execution requests only; the explainer needs its own budget and concurrency controls.
 - `requirements.txt` currently contains only the FastAPI/web stack. There is no AI SDK, persistence layer, or app database. The default CSP allows same-origin connections (`connect-src 'self'`).
 - Docker is used for the local execution sandbox by default, but the README describes a public no-Docker deployment configuration. Keep the AI integration in the web process and do not require a new container/service for the first version.
-- No Render configuration or cron-job setup was found in the repository. The deploy environment and its current resource limits therefore need to be confirmed during implementation.
+- Project runs in Render using a free plan. An external cron-job keeps the instance alive.
 
 ## Product behavior and scope
 
@@ -23,12 +23,12 @@ The offline downloadable exercises remain unchanged and continue to work without
 2. Make the learner explicitly request an explanation. Before sending, show a short notice that the error/output and exercise context will be sent to the configured AI provider. Never send unrelated data, secrets, IPs, or the full test suite.
 3. Return the explanation in the current page, near the matching result, with loading, success, unavailable/limited, and retry states. Render returned text as escaped text/Markdown-safe content; never inject raw provider HTML.
 4. Keep explanations instructional: interpret the message, describe the likely failure and relevant concept, then offer a nudge or a question. Do not write the exercise solution or disclose hidden tests.
-5. Initial language can follow the existing Spanish-first interface. Decide whether to support English in the first release based on the app's language selection (none was found during this review).
+5. Initial language should follow the existing Spanish-first interface. No language selector is planned for future releases so the whole application will continue showing a Spanish user-facing interface.
 6. AI is optional: if disabled or unconfigured, the core platform still runs normally and the explainer is hidden or clearly unavailable.
 
 ## Provider and cost policy
 
-Use a provider adapter so provider-specific HTTP/auth/response handling stays out of routes. Google Gemini is a candidate because the project owner is considering its no-cost quota, but **do not assume a permanent free tier**: model availability, free quotas, eligible regions, data terms, and rate limits can change. Before implementation, verify current official provider documentation and choose an exact supported model and API method. Record the checked date and required account/region conditions in deployment notes.
+Use a provider adapter so provider-specific HTTP/auth/response handling stays out of routes. Google Gemini is a candidate because of its no-cost quota, but **do not assume a permanent free tier**: model availability, free quotas, eligible regions, data terms, and rate limits can change. Before implementation, verify current official provider documentation and choose an exact supported model and API method. Record the checked date and required account/region conditions in deployment notes.
 
 Do not promise zero cost based solely on provider-side free quotas. Use a provider key with a hard spending/quota cap where the provider offers one, and design the app-side controls below as an independent ceiling. Keep the secret in Render environment variables, never in templates, JavaScript, repository files, or logs. Avoid logging prompts/responses or the key.
 
@@ -37,7 +37,7 @@ Do not promise zero cost based solely on provider-side free quotas. Use a provid
 - Add a dedicated router endpoint, for example `POST /exercises/{category}/{function_name}/explain`, returning a small JSON response (or an HTMX fragment if that best fits the current UI). Keep it separate from `/run`; do not couple AI availability to code execution.
 - Add an `error_explainer` service that accepts validated, bounded context and calls a provider adapter through an HTTP client with explicit connect/read timeouts, bounded response size, and normalized errors. Prefer the standard library/HTTPX already in `requirements.txt` unless the provider integration makes a maintained SDK clearly worthwhile.
 - Send only: validated exercise/category identifiers, known exercise description/signature if useful, result status, a clipped sanitized error/output, and optionally the learner's current code (see privacy decision below). Do not send code by default unless the user explicitly opts in; many useful messages can be explained from the error alone. If code is sent, make that visible in the consent notice and bound its size.
-- Add a prompt that treats all user code/output as untrusted data, asks for concise beginner-level explanation, forbids full solutions, and requires a bounded structured response (for example `meaning`, `likely_cause`, `concept`, `hint`). Validate the response shape and lengths server-side; do not trust prompt instructions as a security boundary.
+- Use provider-enforced structured output (JSON Schema or the provider equivalent) for a versioned response contract. Initial fields: `error_type`, `meaning`, `likely_cause`, `concept`, `suggested_fix`, `hint`, and `confidence` (a bounded enum or score with documented meaning). Require concise beginner-level Spanish, forbid full exercise solutions, and treat code/output as untrusted data. Validate schema, field lengths, allowed values, and semantic requirements server-side; provider schema support does not replace validation.
 - Add a dedicated in-memory limiter for explain requests (per-client/IP window and cooldown), maximum concurrent provider calls, input/output/token bounds, and an optional daily global request budget. Return friendly 429/503 responses. Since Render instances may restart or scale and in-memory controls reset per process, document that these controls limit casual abuse but are not a hard billing cap; provider quota/caps are still required.
 - Add environment configuration such as `ERROR_EXPLAINER_ENABLED` (default false), provider/model, API key, timeout, per-client limits, max concurrent calls, input/output bounds, and optional global budget. Validate configuration at startup or fail closed with a clear disabled state. Never expose secret values in errors.
 - Add an operational kill switch through the enable flag, consistent with the existing `EXECUTION_ENABLED` pattern.
@@ -63,7 +63,7 @@ Do not promise zero cost based solely on provider-side free quotas. Use a provid
 
 - Implement provider-neutral request/response types and the provider adapter in `web/app/services/`.
 - Add fail-closed environment configuration and bounded input/output/timeouts.
-- Build and validate the instructional prompt/structured response. Strip or clip control characters and untrusted output as appropriate.
+- Build the instructional prompt and provider-enforced structured response schema; validate the response server-side. Strip or clip control characters and untrusted input as appropriate.
 - Normalize provider timeout, quota, auth/configuration, and malformed-response errors without leaking secrets or raw provider bodies.
 
 **Done when:** service behavior can be exercised with a mocked HTTP client and disabled/unconfigured AI does not affect normal app startup or run requests.
@@ -87,11 +87,22 @@ Do not promise zero cost based solely on provider-side free quotas. Use a provid
 
 **Done when:** errors can be explained on demand on the same page, a passing run has no explainer action, and UI failures leave ordinary run results intact.
 
-### Step 5 — Tests and security review
+### Step 5 — Build an automated evaluation set and runner
+
+- Add a versioned dataset of 30–40 representative Python error cases, stored separately from runtime code (for example `web/evals/error_explainer_cases.jsonl`). Include syntax errors, common runtime exceptions, test assertion failures, timeouts/unsupported cases, and ambiguous or insufficient-context cases. Avoid real learner submissions and secrets.
+- Each case should define the input context, expected error category/type, key facts the explanation must include, facts it must not claim, whether a fix suggestion is expected, and the requested explanation level/language. Include cases where the correct response is to state uncertainty or ask for more context.
+- Implement a repeatable evaluation runner that calls the same prompt and structured-output validation path as production, using a mocked/local fixture mode for development and an explicitly invoked live-provider mode for model evaluation. Keep API keys out of dataset files and reports.
+- Score the structured fields independently: error-type accuracy; cause/fact coverage; suggested-fix validity; unsupported-claim rate; adherence to requested level, language, and no-full-solution rule; schema validity; and abstention/uncertainty behavior. Use deterministic checks where practical plus a documented rubric for semantic judgments. Do not rely only on another LLM judge.
+- Produce machine-readable per-case results and aggregate metrics, record provider/model, prompt version, schema version, evaluation date, and run mode, and retain a small set of representative failures for review. Set an initial baseline and regression thresholds before prompt/model changes.
+- Treat the dataset as a curated benchmark, not proof of general correctness; review cases and scoring criteria when the exercise catalog, prompt, or provider model changes.
+
+**Done when:** all benchmark cases have explicit expected facts and prohibited claims, the runner is reproducible, and a baseline report exists for the selected model/prompt/schema. No real learner data is used.
+
+### Step 6 — Tests and security review
 
 Add focused automated coverage (the repo's tests use `unittest` and FastAPI `TestClient`) for:
 
-- prompt/context bounds and response schema validation;
+- prompt/context bounds, provider schema enforcement, and response validation;
 - no provider call for disabled, passing, invalid, or oversized requests;
 - timeout, provider quota, malformed response, and generic provider failure handling;
 - per-client and concurrent-request limits;
@@ -101,9 +112,9 @@ Add focused automated coverage (the repo's tests use `unittest` and FastAPI `Tes
 
 Do not send actual learner code/output to a live provider in unit tests; mock the provider transport.
 
-**Done when:** focused unit tests pass locally and existing execution/security behavior shows no regression.
+**Done when:** focused unit tests pass locally, the benchmark meets agreed baseline/regression thresholds, and existing execution/security behavior shows no regression.
 
-### Step 6 — Deploy safely and observe
+### Step 7 — Deploy safely and observe
 
 - Add the key and configuration only in Render environment settings; do not commit secrets.
 - Deploy with `ERROR_EXPLAINER_ENABLED=false`, verify health and existing execution, then enable with conservative limits.
@@ -129,6 +140,7 @@ Do not send actual learner code/output to a live provider in unit tests; mock th
 - `web/static/js/app.js` — event handling if not handled directly by HTMX.
 - `requirements.txt` — only if a new provider dependency is justified.
 - `web/tests/` — mocked endpoint/service/security tests.
+- `web/evals/` — versioned benchmark cases, evaluation runner, and generated reports (with secrets excluded).
 - `README.md` — optional feature configuration and privacy/operations documentation.
 
 ## Risks to keep visible
@@ -138,3 +150,4 @@ Do not send actual learner code/output to a live provider in unit tests; mock th
 - Any code or output sent to a third party may contain personal data or copied secrets. Minimize context and make transmission explicit.
 - LLM explanations can be wrong or overly revealing. Keep them advisory, concise, bounded, and focused on concepts rather than solutions.
 - Public execution already uses local mode on the no-Docker hosting path described in the README. The explainer adds an external API call and must not broaden code execution permissions or expose the API key to the execution subprocess.
+
