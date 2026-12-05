@@ -2,6 +2,8 @@
 
 Este repositorio contiene una plataforma educativa para practicar fundamentos de programación mediante ejercicios con validación automática basada en tests.
 
+Sitio desplegado: [code.patriciaemiguel.com](https://code.patriciaemiguel.com).
+
 El proyecto está diseñado para cumplir dos objetivos:
 
 - Proveer una **versión offline**, descargable y usable de forma independiente, para practicar ejercicios de programación en un entorno local y sin interfaz gráfica.
