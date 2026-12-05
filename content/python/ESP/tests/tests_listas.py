@@ -125,7 +125,7 @@ class TestsFuncionesListas(unittest.TestCase):
             ],
             "Argumento usado: numeros=[-6, 4, -2.8, 0]": [
                 sumar_indice([-6, 4, -2.8, 0]),
-                [-6, 5, 0.8, 3],
+                [-6, 5, -0.8, 3],
             ],
             "Argumento usado: numeros=[0, 0, 0]": [sumar_indice([0, 0, 0]), [0, 1, 2]],
             "Argumento usado: numeros=[]": [sumar_indice([]), []],
