@@ -19,77 +19,87 @@ The offline downloadable exercises remain unchanged and continue to work without
 
 ## Product behavior and scope
 
-1. Show **Explain this error** only when a run has a useful error (`syntax_error`, `runtime_error`, `fail`, `timeout`, or a relevant execution error). Do not call AI automatically and do not call it for passing tests.
+1. Show **Explain this error** only for failures positively classified by the execution service as learner-caused. Eligible cases are: `syntax_error` produced by parsing the submitted source; `runtime_error` only when the runner can attribute the exception to the submitted function (not a test/setup traceback); and `fail` only when a trusted exercise assertion reports expected-versus-actual mismatch. Add explicit result metadata such as `error_origin` (`learner`, `sandbox`, `platform`) and `explanation_eligible`; do not infer eligibility from `status` alone. Exclude all generic `error` results, import/setup failures, blocked-code policy errors, sandbox/configuration/launch failures, and all `timeout` results until the runner distinguishes learner-code timeouts from sandbox/platform timeouts. Do not call AI automatically or for passing tests.
 2. Make the learner explicitly request an explanation. Before sending, show a short notice that the error/output and exercise context will be sent to the configured AI provider. Never send unrelated data, secrets, IPs, or the full test suite.
 3. Return the explanation in the current page, near the matching result, with loading, success, unavailable/limited, and retry states. Render returned text as escaped text/Markdown-safe content; never inject raw provider HTML.
 4. Keep explanations instructional: interpret the message, describe the likely failure and relevant concept, then offer a nudge or a question. Do not write the exercise solution or disclose hidden tests.
 5. Initial language should follow the existing Spanish-first interface. No language selector is planned for future releases so the whole application will continue showing a Spanish user-facing interface.
 6. AI is optional: if disabled or unconfigured, the core platform still runs normally and the explainer is hidden or clearly unavailable.
 
-## Provider and cost policy
+## Provider and cost decision
 
-Use a provider adapter so provider-specific HTTP/auth/response handling stays out of routes. Google Gemini is a candidate because of its no-cost quota, but **do not assume a permanent free tier**: model availability, free quotas, eligible regions, data terms, and rate limits can change. Before implementation, verify current official provider documentation and choose an exact supported model and API method. Record the checked date and required account/region conditions in deployment notes.
+**Gemini decision:** do not use the Gemini Developer API for the public platform. Google's current terms say not to make an API client available through a site likely to be accessed by under-18s; an adult checkbox is not documented as an exception. This beginner platform has an unknown-age audience, and no user age gate is planned. Do not put a Gemini key or Gemini calls into this app. [Gemini API Additional Terms](https://ai.google.dev/gemini-api/docs/terms), [Google APIs suspension terms](https://developers.google.com/terms).
 
-Do not promise zero cost based solely on provider-side free quotas. Use a provider key with a hard spending/quota cap where the provider offers one, and design the app-side controls below as an independent ceiling. Keep the secret in Render environment variables, never in templates, JavaScript, repository files, or logs. Avoid logging prompts/responses or the key.
+**Selected alternative for the first implementation:** Cloudflare Workers AI REST API, model `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, using Workers AI JSON Mode with the Pydantic response model's JSON Schema and server-side `model_validate_json`. Cloudflare documents this model as supporting JSON Mode. Use a direct server-to-server call from FastAPI; do not expose Cloudflare credentials in the browser. [Workers AI JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/), [model catalog](https://developers.cloudflare.com/workers-ai/models/).
+
+**Strict free-tier ceiling:** use a Cloudflare Workers **Free** account only. Cloudflare documents an allocation of 10,000 Neurons per day on the Free plan and says further operations fail after the allocation; the Paid plan bills usage above that allocation. Do not upgrade to Paid or configure a paid fallback. When the free daily allocation is exhausted, return a quota/unavailable state and stop. Check current model availability and account limits before launch. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
+
+Cloudflare states that standard stateless Workers AI inference is not retained after processing and customer content is not used to train models. Do not enable stateful features, content logging, or caching. Cloudflare also notes that hosted models have their own licenses and acceptable-use terms. Before launch, review the current Cloudflare self-serve agreement and Meta Llama license/use policy for the selected model; the platform owner must have legal authority to accept them. Do not add age verification to the platform. If the selected model/Cloudflare terms prove incompatible with the site's audience, keep the AI feature off and revise the provider choice rather than routing around the restriction. [Workers AI data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
+
+The UI must clearly disclose, before the first request, that sanitized error context is sent to Cloudflare. Do not send submitted source code. Keep the Cloudflare account ID and API token only in Render environment settings, never in templates, JavaScript, the repository, logs, or the execution subprocess. App-side limits supplement the Cloudflare Free-plan ceiling. Record this provider check date and re-check terms/model availability before launch.
 
 ## Proposed architecture
 
-- Add a dedicated router endpoint, for example `POST /exercises/{category}/{function_name}/explain`, returning a small JSON response (or an HTMX fragment if that best fits the current UI). Keep it separate from `/run`; do not couple AI availability to code execution.
-- Add an `error_explainer` service that accepts validated, bounded context and calls a provider adapter through an HTTP client with explicit connect/read timeouts, bounded response size, and normalized errors. Prefer the standard library/HTTPX already in `requirements.txt` unless the provider integration makes a maintained SDK clearly worthwhile.
-- Send only: validated exercise/category identifiers, known exercise description/signature if useful, result status, a clipped sanitized error/output, and optionally the learner's current code (see privacy decision below). Do not send code by default unless the user explicitly opts in; many useful messages can be explained from the error alone. If code is sent, make that visible in the consent notice and bound its size.
+- Add a dedicated JSON endpoint `POST /exercises/{category}/{function_name}/explain`; do not return an HTMX fragment. Keep it separate from `/run`; do not couple AI availability to code execution. The request body is a strict Pydantic request model (`extra="forbid"`) containing only `run_id` and a signed `result_context` token. It must not accept client-authored error text, status, exercise description, or source code.
+- Have `/run` assign a fresh random `run_id` and, only for eligible results, include a signed context token that expires after 10 minutes in the returned result fragment. The signed claims bind the `run_id`, category, function, eligible error status, and the exact sanitized error/failure text shown in that fragment. Sign and verify with HMAC using a dedicated server secret (`ERROR_EXPLAINER_CONTEXT_SIGNING_KEY`); reject invalid, expired, mismatched, or ineligible tokens before calling Workers AI. Look up the exercise description/signature server-side. This avoids storing run context in process memory and works across Render restarts/instances.
+- Place the explain button and token inside the result fragment that displays that exact error. Browser code reads the token only from the currently displayed result, sends it as JSON with the bound `run_id`, and renders the JSON response `{run_id, explanation}` into that result's explanation area using text-safe DOM APIs. A new run clears/replaces the old result and token; disable duplicate submissions while a run or explanation request is pending. Reject a response in the browser if its `run_id` no longer matches the result currently displayed. Thus the request can explain only the exact current, server-issued result snapshot, not an arbitrary or stale client-supplied message.
+- Add a Cloudflare Workers AI `error_explainer` service that accepts validated, bounded context and calls the selected REST endpoint with explicit timeouts, bounded output, and normalized errors.
+- Use `httpx` (already in `requirements.txt`) for the Cloudflare REST API; no provider SDK is needed. Build JSON Schema from the Pydantic response model, use Workers AI JSON Mode, then validate returned JSON with Pydantic. Keep the provider call isolated behind one service function.
+- Send to Workers AI only: server-validated exercise/function identifier, trusted exercise description/signature where useful, eligible status, and the clipped sanitized error or expected/actual test mismatch from the signed run context. Never send submitted source code, full test files, hidden test names, IP address, secrets, or arbitrary browser text.
 - Use provider-enforced structured output (JSON Schema or the provider equivalent) for a versioned response contract. Initial fields: `error_type`, `meaning`, `likely_cause`, `concept`, `suggested_fix`, `hint`, and `confidence` (a bounded enum or score with documented meaning). Require concise beginner-level Spanish, forbid full exercise solutions, and treat code/output as untrusted data. Define the response contract as Pydantic models and validate schema, field lengths, allowed values, and semantic requirements server-side; provider schema support does not replace Pydantic validation.
-- Add a dedicated in-memory limiter for explain requests (per-client/IP window and cooldown), maximum concurrent provider calls, input/output/token bounds, and an optional daily global request budget. Return friendly 429/503 responses. Since Render instances may restart or scale and in-memory controls reset per process, document that these controls limit casual abuse but are not a hard billing cap; provider quota/caps are still required.
-- Add environment configuration such as `ERROR_EXPLAINER_ENABLED` (default false), provider/model, API key, timeout, per-client limits, max concurrent calls, input/output bounds, and optional global budget. Validate configuration at startup or fail closed with a clear disabled state. Never expose secret values in errors.
+- Add a dedicated in-memory limiter for explain requests (per-client/IP window and cooldown), maximum concurrent provider calls, input/output/token bounds, and an optional daily global request budget. Return friendly 429/503 responses. Since Render instances may restart or scale and in-memory controls reset per process, document that these controls limit casual abuse but are not a hard billing cap; the Cloudflare Workers Free allocation remains the hard provider-side ceiling.
+- Add environment configuration such as `ERROR_EXPLAINER_ENABLED` (default false), fixed provider/model, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `ERROR_EXPLAINER_CONTEXT_SIGNING_KEY`, timeout, per-client limits, max concurrent calls, input/output bounds, and optional global budget. Fail closed with a clear disabled state when required settings are missing. Never expose secret values in errors.
 - Add an operational kill switch through the enable flag, consistent with the existing `EXECUTION_ENABLED` pattern.
 
 ## Privacy and data decisions to make during implementation
 
-- Default to **not sending submitted code**; send only the sanitized displayed error and exercise context. If code materially improves explanations, add a clear opt-in for that individual request and disclose exactly what is sent.
-- Explain that third-party AI receives submitted context and link to provider data-handling terms/privacy details.
-- Set short provider retention/training controls where available and appropriate; do not claim a setting exists without verifying it for the selected API/account.
+- Never send submitted source code in this release; send only the signed, sanitized displayed error and server-known exercise context.
+- Before requesting an explanation, disclose that sanitized error context goes to Cloudflare Workers AI and link to its data-usage terms. Never transmit source code or personal details as part of the request.
+- Do not add age verification. Confirm the service operator's account eligibility, Cloudflare agreement, and selected model license; no Gemini integration is part of the public platform.
 - Avoid storing prompts, code, or responses in an application database in the initial feature.
 
 ## Step-by-step delivery
 
 ### Step 1 — Confirm provider and limits
 
-- Check current official Google AI/Gemini API documentation for free-tier availability for the intended model/API, request/token quotas, supported region, data use, and key restrictions.
-- Decide the app's default request budget and whether the provider offers a hard spend/quota cap. Treat free-tier changes as an operational dependency.
-- Decide whether the endpoint uses JSON or an HTMX fragment and whether code may be sent (recommended initial default: no).
+- Use Cloudflare Workers AI REST API with `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, JSON Mode, and Pydantic validation. Verify the Free account can invoke this exact model and the schema is accepted; do not substitute models silently.
+- Keep the Cloudflare account on Workers Free. Confirm the 10,000 Neurons/day allocation, current request limits, and that exceeding the allowance fails without billing. Do not enable the Paid plan for this feature.
+- Review the current Cloudflare self-serve agreement and selected model license/use policy. Keep the feature disabled if they do not fit the public audience. Include the provider data-use disclosure in the UI.
+- Fix the endpoint contract as JSON and the signed result-context flow described in Proposed architecture. Never transmit code.
 
-**Done when:** an exact provider/model/API choice and the deployment limits are written down, with no assumption that a third-party free tier is immutable.
+**Done when:** provider/model/API are fixed as above, Cloudflare Free eligibility and limits are recorded, the model terms are reviewed, and the kill switch remains off until the Free-plan behavior and terms are confirmed. Gemini is not a fallback.
 
 ### Step 2 — Add service and configuration
 
-- Implement provider-neutral request/response types and the provider adapter in `web/app/services/`.
+- Implement the Pydantic request/response types and Cloudflare integration in `web/app/services/`.
 - Add fail-closed environment configuration and bounded input/output/timeouts.
 - Build the instructional prompt and provider-enforced structured response schema; validate the response server-side. Strip or clip control characters and untrusted input as appropriate.
-- Normalize provider timeout, quota, auth/configuration, and malformed-response errors without leaking secrets or raw provider bodies.
+- Configure explicit HTTP request timeout and output token limits. Normalize provider timeout, quota, auth/configuration, blocked-response, and malformed-response errors without leaking secrets or raw provider bodies.
 
 **Done when:** service behavior can be exercised with a mocked HTTP client and disabled/unconfigured AI does not affect normal app startup or run requests.
 
 ### Step 3 — Add endpoint and abuse controls
 
-- Add a dedicated route, validate identifiers and statuses, and fetch exercise metadata server-side instead of trusting client-supplied descriptions.
+- Add the JSON route and Pydantic request model. Verify signed context, expiry, `run_id`, URL category/function, and eligibility; fetch exercise metadata server-side rather than trusting client-supplied descriptions.
 - Add independent per-client rate/cooldown and concurrency guards, plus configured global budget if selected.
 - Ensure forwarded IP headers are trusted only under the existing trusted-proxy policy. Consider extracting shared limiter mechanics only if it stays simple and does not change `/run` behavior.
-- Bound the request body and reject unsupported/pass statuses before contacting the provider.
-- Return stable user-facing errors for disabled, rate-limited, overloaded, timed-out, quota-exhausted, and provider-failure cases.
+- Bound the request body and reject invalid, expired, mismatched, ineligible, or passing-result tokens before contacting the provider.
+- Return stable user-facing errors for disabled, rate-limited, overloaded, timed-out, quota-exhausted, and provider-failure cases. Cloudflare free-quota exhaustion must never trigger a paid upgrade or billing fallback.
 
-**Done when:** invalid, passing, oversized, disabled, and over-limit requests do not call the provider; a valid request makes at most one bounded provider call.
+**Done when:** invalid, expired, mismatched, ineligible, passing, oversized, disabled, and over-limit requests do not call the provider; a valid signed result snapshot makes at most one bounded provider call.
 
 ### Step 4 — Add browser UI
 
-- Extend `execution_result.html` with an explainer action and result container for eligible statuses.
-- Wire the action into HTMX or `app.js`, ensuring it uses the latest result and handles swaps/history navigation.
+- Extend `execution_result.html` with an explainer action only when the server marks the result eligible and provides a signed context token.
+- Wire the action through `app.js` using same-origin `fetch` with JSON. Bind it to the containing result fragment and `run_id`, handle HTMX swaps/history restoration, and ignore responses for a result that is no longer current.
 - Add clear loading/retry/unavailable states, disclosure of sent context, accessible labels/live status, and escaped output.
-- Keep the feature hidden or explicitly disabled if not configured; maintain the current same-origin CSP if using same-origin server requests.
+- Keep the feature hidden or explicitly disabled if not configured; maintain the current same-origin CSP because requests go only to the same-origin JSON endpoint.
 
-**Done when:** errors can be explained on demand on the same page, a passing run has no explainer action, and UI failures leave ordinary run results intact.
+**Done when:** only eligible learner-caused failures have an explain action; a new run invalidates/removes the previous action; stale responses are ignored; and UI failures leave ordinary run results intact.
 
 ### Step 5 — Build an automated evaluation set and runner
 
-- Add a versioned dataset of 30–40 representative Python error cases, stored separately from runtime code (for example `web/evals/error_explainer_cases.jsonl`). Include syntax errors, common runtime exceptions, test assertion failures, timeouts/unsupported cases, and ambiguous or insufficient-context cases. Avoid real learner submissions and secrets.
+- Add a versioned dataset of 30–40 representative Python error cases, stored separately from runtime code (for example `web/evals/error_explainer_cases.jsonl`). Include syntax errors, learner-function runtime exceptions, trusted test assertion mismatches, plus excluded infrastructure/configuration errors, generic `error`, ambiguous timeouts, and unsupported/insufficient-context cases. Avoid real learner submissions and secrets.
 - Each case should define the input context, expected error category/type, key facts the explanation must include, facts it must not claim, whether a fix suggestion is expected, and the requested explanation level/language. Include adversarial prompt-injection inputs embedded in code/output, malformed or incomplete provider responses, and cases where the correct response is to state uncertainty or ask for more context.
 - Implement a repeatable evaluation runner that calls the same prompt and structured-output validation path as production, using a mocked/local fixture mode for development and an explicitly invoked live-provider mode for model evaluation. Keep API keys out of dataset files and reports.
 - Score the structured fields independently: error-type accuracy; cause/fact coverage; suggested-fix validity; unsupported-claim rate; adherence to requested level, language, and no-full-solution rule; Pydantic/schema validity; robustness to prompt-injection attempts; handling of malformed/incomplete responses; and abstention/uncertainty behavior. Use deterministic checks where practical plus a documented rubric for semantic judgments. Do not rely only on another LLM judge.
@@ -103,6 +113,8 @@ Do not promise zero cost based solely on provider-side free quotas. Use a provid
 Add focused automated coverage (the repo's tests use `unittest` and FastAPI `TestClient`) for:
 
 - prompt/context bounds, provider schema enforcement, Pydantic response validation, prompt-injection cases, and incomplete-response handling;
+- eligibility metadata for learner syntax/runtime/assertion failures versus test/setup/import errors, blocked-code policy rejections, sandbox/configuration failures, generic `error`, and ambiguous `timeout`;
+- signed context issuance, expiry, tampering, run/category/function mismatch, stale UI response rejection, and proof that client-authored status/error/code fields are ignored or rejected;
 - no provider call for disabled, passing, invalid, or oversized requests;
 - timeout, provider quota, malformed response, and generic provider failure handling;
 - per-client and concurrent-request limits;
@@ -134,21 +146,23 @@ Do not send actual learner code/output to a live provider in unit tests; mock th
 ## Main repository touchpoints
 
 - `web/app/routers/exercises.py` — new explainer route and limits (or a focused new router).
-- `web/app/services/` — explainer orchestration and provider adapter.
+- `web/app/services/` — explainer orchestration and Cloudflare Workers AI integration.
 - `web/main.py` — router registration and, if needed, request-body middleware.
 - `web/templates/fragments/execution_result.html` — action/result UI.
 - `web/static/js/app.js` — event handling if not handled directly by HTMX.
-- `requirements.txt` — only if a new provider dependency is justified.
+- `requirements.txt` — pin Pydantic; use existing HTTPX for provider calls.
 - `web/tests/` — mocked endpoint/service/security tests.
 - `web/evals/` — versioned benchmark cases, evaluation runner, and generated reports (with secrets excluded).
 - `README.md` — optional feature configuration and privacy/operations documentation.
 
 ## Risks to keep visible
 
+- Gemini is explicitly excluded from the public app because its API terms restrict API clients likely to be accessed by under-18s; an age checkbox is not treated as an exception.
+- Cloudflare Workers AI's Free allocation is finite and model costs vary in Neurons; keep the account on Free and stop on exhaustion. Review Cloudflare's agreement and the selected model's separate license/use policy before enabling.
+- Current execution `error` and `timeout` statuses do not establish learner fault. Eligibility must be explicit metadata produced at the execution boundary and fail closed when provenance is uncertain.
 - Provider free quotas and data handling are changeable; verify before launch and use provider-side caps where available.
 - Per-process in-memory limits reset on restart and do not coordinate multiple instances. They supplement rather than replace provider quota controls.
-- Any code or output sent to a third party may contain personal data or copied secrets. Minimize context and make transmission explicit.
+- Error output sent to a third party may still contain personal data or copied secrets. Minimize context and make transmission explicit; the consent warning is required on every explainer request.
 - LLM explanations can be wrong or overly revealing. Keep them advisory, concise, bounded, and focused on concepts rather than solutions.
 - Public execution already uses local mode on the no-Docker hosting path described in the README. The explainer adds an external API call and must not broaden code execution permissions or expose the API key to the execution subprocess.
-
 
