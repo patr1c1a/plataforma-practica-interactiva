@@ -164,3 +164,63 @@ Do not send actual learner code/output to a live provider in unit tests; mock th
 - Error output sent to a third party may still contain personal data or copied secrets. Minimize context and make transmission explicit; the consent warning is required on every explainer request.
 - LLM explanations can be wrong or overly revealing. Keep them advisory, concise, bounded, and focused on concepts rather than solutions.
 - Public execution already uses local mode on the no-Docker hosting path described in the README. The explainer adds an external API call and must not broaden code execution permissions or expose the API key to the execution subprocess.
+
+## Implementation instructions
+
+### General rules
+
+- Always use English as your main language.
+- Use ASD-STE100 to communicate the results after each turn.
+- Never commit any changes. Leave them for manual commit and push.
+
+### Before touching code
+
+- Read the files you'll change plus their callers and tests. If possible, find one existing example of the same kind of thing to follow it as a template.
+- Search for existing helpers and abstractions before writing new ones.
+- Verify any API, signature, or config key in the code or docs. Never assume it exists.
+
+### Architecture and consistency
+
+- Follow existing patterns, naming, folder structure, and layer boundaries, even where you'd choose differently.
+- Don't introduce a second way of doing something that already has one (HTTP client, state, logging, errors, config).
+- Don't add new top-level folders, paradigms, or dependencies unless there is a justified need for it.
+
+### Scope
+
+- Implement what the plan step asks, nothing more.
+- Keep public interfaces and file formats unchanged unless the plan requires it.
+- Note unrelated problems you find in the final report. Don't fix them.
+
+### Code quality
+
+- Small, single-purpose functions with descriptive names. No magic values, no duplicated logic, no speculative abstractions.
+- No dead code, commented-out code, debug prints, or stray TODOs.
+- Follow the linter, formatter, and type config. Never disable rules or add untyped escape hatches to get things passing.
+- Follow the project's error-handling style. No empty catch blocks, no hardcoded secrets, validate input at boundaries.
+
+### Verification
+
+- After each step, run unit tests (see README for instructions). Fix failures before moving on.
+- Add tests for behavior changes, following existing test conventions. For bug fixes, write the failing test first.
+- Never weaken, skip, or delete tests to make them pass. If a test fails, decide whether the code or the test is wrong and fix the right one.
+- Don't claim something works unless you ran it. If you couldn't run it, say so.
+
+### Autonomy and stopping
+
+- Resolve small ambiguities yourself using existing project conventions.
+- Stop and ask only if:
+  - the plan contradicts what's actually in the code, or the architecture can't support the step cleanly,
+  - a step needs a new dependency, schema change, or public API change not in the plan,
+  - you hit a failure you can't diagnose after a reasonable attempt,
+  - an action is destructive (drop, force-push, reset --hard, mass delete).
+- Never silently skip or alter part of a plan step. If you deviate, say so in the report.
+
+### Unit of work
+
+- Make each change a single logical unit: one plan step, or one coherent part of it. It must leave the project building, with lint and tests passing, and include its own tests and doc updates.
+- Never mix concerns in the same unit (feature plus refactor, or two unrelated fixes).
+
+### Commit boundaries (the assistant does not commit)
+
+- Don't run git commit, git add, or any command that alters history or the index.
+- In the final report, add a suggested commit message.
