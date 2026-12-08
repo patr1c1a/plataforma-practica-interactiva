@@ -28,11 +28,9 @@ The offline downloadable exercises remain unchanged and continue to work without
 
 ## Provider and cost decision
 
-**Gemini decision:** do not use the Gemini Developer API for the public platform. Google's current terms say not to make an API client available through a site likely to be accessed by under-18s; an adult checkbox is not documented as an exception. This beginner platform has an unknown-age audience, and no user age gate is planned. Do not put a Gemini key or Gemini calls into this app. [Gemini API Additional Terms](https://ai.google.dev/gemini-api/docs/terms), [Google APIs suspension terms](https://developers.google.com/terms).
+**Selected alternative for the first implementation:** Call Cloudflare Workers AI's REST API directly from the existing FastAPI service on Render, using model `@cf/meta/llama-3.3-70b-instruct-fp8-fast` and Workers AI JSON Mode with the Pydantic response model's JSON Schema. Validate returned content with `model_validate_json`. Cloudflare documents this model as supporting JSON Mode. No separate Cloudflare Worker needs to be deployed: Workers AI is the hosted inference service, and a Worker binding is simply another way to call it from code already running on Cloudflare. Keep the call server-to-server; do not expose Cloudflare credentials in the browser. [REST API example](https://developers.cloudflare.com/workers-ai/models/llama-3.3-70b-instruct-fp8-fast/), [Workers AI JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/).
 
-**Selected alternative for the first implementation:** Cloudflare Workers AI REST API, model `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, using Workers AI JSON Mode with the Pydantic response model's JSON Schema and server-side `model_validate_json`. Cloudflare documents this model as supporting JSON Mode. Use a direct server-to-server call from FastAPI; do not expose Cloudflare credentials in the browser. [Workers AI JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/), [model catalog](https://developers.cloudflare.com/workers-ai/models/).
-
-**Strict free-tier ceiling:** use a Cloudflare Workers **Free** account only. Cloudflare documents an allocation of 10,000 Neurons per day on the Free plan and says further operations fail after the allocation; the Paid plan bills usage above that allocation. Do not upgrade to Paid or configure a paid fallback. When the free daily allocation is exhausted, return a quota/unavailable state and stop. Check current model availability and account limits before launch. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
+**Strict free-tier ceiling:** use a Cloudflare Workers **Free** plan only. Cloudflare documents 10,000 Neurons per day total for Workers AI on Free; treat this as a shared account allocation across all Workers AI usage, not 10,000 per project. Existing Workers in other projects do not consume AI Neurons unless they also call Workers AI. Check the Cloudflare AI usage dashboard for existing and current consumption. Ordinary Workers Free request/CPU quotas are separate. Further Workers AI operations fail after the Free allocation; the Paid plan bills usage above it. Do not upgrade to Paid or configure a paid fallback. When the free daily allocation is exhausted, return a quota/unavailable state and stop. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/).
 
 Cloudflare states that standard stateless Workers AI inference is not retained after processing and customer content is not used to train models. Do not enable stateful features, content logging, or caching. Cloudflare also notes that hosted models have their own licenses and acceptable-use terms. Before launch, review the current Cloudflare self-serve agreement and Meta Llama license/use policy for the selected model; the platform owner must have legal authority to accept them. Do not add age verification to the platform. If the selected model/Cloudflare terms prove incompatible with the site's audience, keep the AI feature off and revise the provider choice rather than routing around the restriction. [Workers AI data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
 
@@ -55,7 +53,7 @@ The UI must clearly disclose, before the first request, that sanitized error con
 
 - Never send submitted source code in this release; send only the signed, sanitized displayed error and server-known exercise context.
 - Before requesting an explanation, disclose that sanitized error context goes to Cloudflare Workers AI and link to its data-usage terms. Never transmit source code or personal details as part of the request.
-- Do not add age verification. Confirm the service operator's account eligibility, Cloudflare agreement, and selected model license; no Gemini integration is part of the public platform.
+- Do not add age verification. Confirm the service operator's account eligibility, Cloudflare agreement, and selected model license.
 - Avoid storing prompts, code, or responses in an application database in the initial feature.
 
 ## Step-by-step delivery
@@ -67,7 +65,7 @@ The UI must clearly disclose, before the first request, that sanitized error con
 - Review the current Cloudflare self-serve agreement and selected model license/use policy. Keep the feature disabled if they do not fit the public audience. Include the provider data-use disclosure in the UI.
 - Fix the endpoint contract as JSON and the signed result-context flow described in Proposed architecture. Never transmit code.
 
-**Done when:** provider/model/API are fixed as above, Cloudflare Free eligibility and limits are recorded, the model terms are reviewed, and the kill switch remains off until the Free-plan behavior and terms are confirmed. Gemini is not a fallback.
+**Done when:** provider/model/API are fixed as above, Cloudflare Free eligibility and limits are recorded, the model terms are reviewed, and the kill switch remains off until the Free-plan behavior and terms are confirmed.
 
 ### Step 2 — Add service and configuration
 
@@ -104,9 +102,10 @@ The UI must clearly disclose, before the first request, that sanitized error con
 - Implement a repeatable evaluation runner that calls the same prompt and structured-output validation path as production, using a mocked/local fixture mode for development and an explicitly invoked live-provider mode for model evaluation. Keep API keys out of dataset files and reports.
 - Score the structured fields independently: error-type accuracy; cause/fact coverage; suggested-fix validity; unsupported-claim rate; adherence to requested level, language, and no-full-solution rule; Pydantic/schema validity; robustness to prompt-injection attempts; handling of malformed/incomplete responses; and abstention/uncertainty behavior. Use deterministic checks where practical plus a documented rubric for semantic judgments. Do not rely only on another LLM judge.
 - Produce machine-readable per-case results and aggregate metrics, record provider/model, prompt version, schema version, evaluation date, and run mode, and retain a small set of representative failures, including injection and incomplete-response cases, for review. Set an initial baseline and regression thresholds before prompt/model changes.
+- Treat the selected 70B model as a hypothesis, not an assumed quality guarantee. Before production, require at least 90% error-type accuracy, 85% key-fact coverage, zero full-solution disclosures, and zero critical unsupported claims in the reviewed benchmark. If it misses a threshold, do not launch it; compare another model available through the same Free Workers AI plan and rerun the identical benchmark.
 - Treat the dataset as a curated benchmark, not proof of general correctness; review cases and scoring criteria when the exercise catalog, prompt, or provider model changes.
 
-**Done when:** all benchmark cases have explicit expected facts and prohibited claims, the runner is reproducible, and a baseline report exists for the selected model/prompt/schema. No real learner data is used.
+**Done when:** all benchmark cases have explicit expected facts and prohibited claims, the runner is reproducible, and the selected model meets the release thresholds with a baseline report for the model/prompt/schema. No real learner data is used.
 
 ### Step 6 — Tests and security review
 
@@ -165,4 +164,3 @@ Do not send actual learner code/output to a live provider in unit tests; mock th
 - Error output sent to a third party may still contain personal data or copied secrets. Minimize context and make transmission explicit; the consent warning is required on every explainer request.
 - LLM explanations can be wrong or overly revealing. Keep them advisory, concise, bounded, and focused on concepts rather than solutions.
 - Public execution already uses local mode on the no-Docker hosting path described in the README. The explainer adds an external API call and must not broaden code execution permissions or expose the API key to the execution subprocess.
-
