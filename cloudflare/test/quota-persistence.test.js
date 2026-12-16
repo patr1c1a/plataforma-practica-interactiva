@@ -2,13 +2,15 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import quotaWorker from "../src/index.js";
 
+const testEnv = { ...env, QUOTA_WORKER_SHARED_SECRET: "test-only-secret" };
+
 function reserve() {
   return quotaWorker.fetch(
     new Request("https://quota.test/v1/reservations", {
       method: "POST",
-      headers: { Authorization: "Bearer local-development-secret" },
+      headers: { Authorization: "Bearer test-only-secret" },
     }),
-    env,
+    testEnv,
   );
 }
 

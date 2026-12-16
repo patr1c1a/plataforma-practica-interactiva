@@ -16,8 +16,5 @@
       "tag": "v1",
       "new_sqlite_classes": ["DailyNeuronBudget"]
     }
-  ],
-  "vars": {
-    "QUOTA_WORKER_SHARED_SECRET": "local-development-secret"
-  }
+  ]
 }
