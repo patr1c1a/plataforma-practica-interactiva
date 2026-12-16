@@ -1,0 +1,129 @@
+const RESERVATION_PATH = "/v1/reservations";
+const RESERVATION_NEURONS = 232;
+const DAILY_NEURON_BUDGET = 8_000;
+const DURABLE_OBJECT_NAME = "error-explainer-daily-budget";
+
+function jsonResponse(body, status = 200) {
+  return Response.json(body, { status });
+}
+
+function hasValidSecret(providedSecret, expectedSecret) {
+  if (!providedSecret || !expectedSecret) {
+    return false;
+  }
+
+  const providedBytes = new TextEncoder().encode(providedSecret);
+  const expectedBytes = new TextEncoder().encode(expectedSecret);
+  if (providedBytes.length !== expectedBytes.length) {
+    return false;
+  }
+
+  let difference = 0;
+  for (let index = 0; index < expectedBytes.length; index += 1) {
+    difference |= providedBytes[index] ^ expectedBytes[index];
+  }
+  return difference === 0;
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname !== RESERVATION_PATH) {
+      return jsonResponse({ error: { code: "not_found" } }, 404);
+    }
+
+    if (request.method !== "POST") {
+      return jsonResponse({ error: { code: "method_not_allowed" } }, 405);
+    }
+
+    const expectedSecret = env.QUOTA_WORKER_SHARED_SECRET;
+    if (!expectedSecret) {
+      return jsonResponse({ error: { code: "not_configured" } }, 503);
+    }
+
+    const authorization = request.headers.get("Authorization") ?? "";
+    const providedSecret = authorization.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length)
+      : "";
+    if (!hasValidSecret(providedSecret, expectedSecret)) {
+      return jsonResponse({ error: { code: "unauthorized" } }, 401);
+    }
+
+    const durableObjectId = env.DAILY_BUDGET.idFromName(DURABLE_OBJECT_NAME);
+    const durableObject = env.DAILY_BUDGET.get(durableObjectId);
+    try {
+      return await durableObject.fetch("https://quota.internal/reserve", {
+        method: "POST",
+      });
+    } catch {
+      return jsonResponse({ error: { code: "quota_unavailable" } }, 503);
+    }
+  },
+};
+
+export class DailyNeuronBudget {
+  constructor(state) {
+    this.state = state;
+    this.sql = state.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS daily_neuron_budget (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        utc_date TEXT NOT NULL,
+        reserved_neurons INTEGER NOT NULL CHECK (reserved_neurons >= 0)
+      )
+    `);
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname !== "/reserve" || request.method !== "POST") {
+      return jsonResponse({ error: { code: "not_found" } }, 404);
+    }
+
+    const utcDate = new Date().toISOString().slice(0, 10);
+    const reservation = this.sql
+      .exec(
+        `INSERT INTO daily_neuron_budget (id, utc_date, reserved_neurons)
+         VALUES (1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           utc_date = excluded.utc_date,
+           reserved_neurons = CASE
+             WHEN daily_neuron_budget.utc_date = excluded.utc_date
+               THEN daily_neuron_budget.reserved_neurons + excluded.reserved_neurons
+             ELSE excluded.reserved_neurons
+           END
+         WHERE daily_neuron_budget.utc_date <> excluded.utc_date
+            OR daily_neuron_budget.reserved_neurons + excluded.reserved_neurons <= ?
+         RETURNING reserved_neurons`,
+        utcDate,
+        RESERVATION_NEURONS,
+        DAILY_NEURON_BUDGET,
+      )
+      .toArray()[0];
+
+    if (reservation) {
+      return jsonResponse({
+        allowed: true,
+        reserved_neurons: reservation.reserved_neurons,
+        daily_budget_neurons: DAILY_NEURON_BUDGET,
+        utc_date: utcDate,
+      });
+    }
+
+    const existing = this.sql
+      .exec(
+        "SELECT reserved_neurons FROM daily_neuron_budget WHERE id = 1 AND utc_date = ?",
+        utcDate,
+      )
+      .toArray()[0];
+    return jsonResponse(
+      {
+        allowed: false,
+        reserved_neurons: existing?.reserved_neurons ?? 0,
+        daily_budget_neurons: DAILY_NEURON_BUDGET,
+        utc_date: utcDate,
+      },
+      429,
+    );
+  }
+}
