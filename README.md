@@ -2,8 +2,6 @@
 
 Este repositorio contiene una plataforma educativa para practicar fundamentos de programación mediante ejercicios con validación automática basada en tests.
 
-Sitio desplegado: [code.patriciaemiguel.com](https://code.patriciaemiguel.com).
-
 El proyecto está diseñado para cumplir dos objetivos:
 
 - Proveer una **versión offline**, descargable y usable de forma independiente, para practicar ejercicios de programación en un entorno local y sin interfaz gráfica.
@@ -14,6 +12,12 @@ El foco del proyecto está puesto en el razonamiento algorítmico, la lectura de
 ## Reportar bugs
 
 Si encontraste un problema con el funcionamiento de la plataforma, [reportalo acá](https://github.com/patr1c1a/plataforma-practica-interactiva/issues/new?template=bug_report.md).
+
+## Sitio en producción
+
+La aplicación está desplegada en [Render](https://dashboard.render.com/).
+
+El sitio puede accederse desde la url [code.patriciaemiguel.com](https://code.patriciaemiguel.com).
 
 ## Filosofía del proyecto
 
@@ -317,3 +321,29 @@ Correr sin Docker solo en local:
 En PowerShell (Windows):
 
 `$env:EXECUTION_SANDBOX_PROVIDER="local"; uvicorn web.main:app --reload`
+
+---
+
+## Explicador de errores
+
+Esta función está disponible en la versión web. En la primera versión, permite pedir una explicación solo para errores de tipo `syntax_error`.
+
+La aplicación envía el código y el contexto del error a **Cloudflare Workers AI** mediante su REST API. Se seleccionó el modelo `@cf/meta/llama-3.3-70b-instruct-fp8-fast` debido a que no tiene restricciones de edad del usuario.
+
+La llamada ocurre solo cuando el usuario pulsa el botón para obtener la explicación del error, si el servicio está disponible.
+
+Se utiliza **Pydantic** para validar los datos que recibe el endpoint y la respuesta estructurada del modelo antes de usarla. El modo JSON pide al modelo una respuesta JSON; Pydantic comprueba que tenga los campos, tipos y valores permitidos por la aplicación. Si no cumple ese contrato, se rechaza.
+
+[Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/platform/pricing/) tiene un límite de "neuronas" (su unidad de medida del uso de inferencia de IA) por día, que se reinicia a las 0 horas UTC. El proyecto tiene previsto un límite diario de estas neuronas.
+
+El contador de uso del explicador de errores es compartido para que persista si Render se reinicia. Ese contador se almacena en un **Durable Object**, controlado por un **Worker**. Los límites establecidos son conservadores, para que no sobrepasen lo permitido en el free tier de Cloudflare.
+
+El mismo Durable Object también guarda los 200 registros de interacción más recientes, para análisis. Este guardado es "best effort": se intenta después de preparar la explicación y no debe retrasarla ni impedir que se entregue. Si falla el guardado o Render se reinicia antes de completarlo, el registro puede perderse.
+
+En el servidor de Render se aplican límites de una solicitud cada 15 segundos, 10 por hora y por cliente/IP, y dos llamadas simultáneas por proceso. Estos límites se reinician si Render reinicia el proceso (el contador diario del Durable Object persiste, de forma independiente).
+
+Si se agota la cuota diaria del proveedor, el explicador de errores queda deshabilitado hasta el siguiente día (considerando la zona horaria UTC).
+
+El Worker y sus pruebas están en `cloudflare/src` y `cloudflare/test`.
+
+La función se controla con `ERROR_EXPLAINER_ENABLED` (por defecto: `false`). También usa `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` y `ERROR_EXPLAINER_CONTEXT_SIGNING_KEY`.
