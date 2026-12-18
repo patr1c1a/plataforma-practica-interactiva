@@ -42,6 +42,18 @@ describe("daily Workers AI quota exhaustion", () => {
     expect(await reservationResponse.json()).toMatchObject({ allowed: false });
   });
 
+  it("reports unavailable after the app budget cannot cover another reservation", async () => {
+    const reservations = await Promise.all(
+      Array.from({ length: 34 }, () => reserve()),
+    );
+    const statusResponse = await send("/status");
+    const nextReservation = await reserve();
+
+    expect(reservations.every((response) => response.status === 200)).toBe(true);
+    expect(await statusResponse.json()).toMatchObject({ exhausted: true });
+    expect(nextReservation.status).toBe(429);
+  });
+
   it("clears the exhaustion flag when the UTC date changes", async () => {
     await send("/exhausted", "POST");
 

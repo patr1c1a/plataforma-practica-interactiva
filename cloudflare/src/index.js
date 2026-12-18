@@ -89,7 +89,10 @@ export class DailyNeuronBudget {
       const utcDate = new Date().toISOString().slice(0, 10);
       this.resetForDate(utcDate);
       const state = this.getBudgetState(utcDate);
-      return jsonResponse({ exhausted: Boolean(state.exhausted), utc_date: utcDate });
+      const exhausted =
+        Boolean(state.exhausted) ||
+        state.reserved_neurons + RESERVATION_NEURONS > DAILY_NEURON_BUDGET;
+      return jsonResponse({ exhausted, utc_date: utcDate });
     }
 
     if (url.pathname === "/exhausted" && request.method === "POST") {
@@ -116,7 +119,7 @@ export class DailyNeuronBudget {
     }
     const reservation = this.sql
       .exec(
-        `INSERT INTO daily_neuron_budget (id, utc_date, reserved_neurons)
+        `INSERT INTO daily_neuron_budget (id, utc_date, reserved_neurons, exhausted)
          VALUES (1, ?, ?, 0)
          ON CONFLICT(id) DO UPDATE SET
            utc_date = excluded.utc_date,
