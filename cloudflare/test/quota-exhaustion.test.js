@@ -1,12 +1,16 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { reset, runInDurableObject } from "cloudflare:test";
+import { afterEach, describe, expect, it } from "vitest";
 import quotaWorker from "../src/index.js";
 
 const baseUrl = "https://quota.test/v1";
 const durableObjectName = "error-explainer-daily-budget";
 const testSecret = "test-only-secret";
 const testEnv = { ...env, QUOTA_WORKER_SHARED_SECRET: testSecret };
+
+afterEach(async () => {
+  await reset();
+});
 
 function send(path, method = "GET") {
   return quotaWorker.fetch(
