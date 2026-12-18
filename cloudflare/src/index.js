@@ -54,8 +54,13 @@ export default {
 
     const durableObjectId = env.DAILY_BUDGET.idFromName(DURABLE_OBJECT_NAME);
     const durableObject = env.DAILY_BUDGET.get(durableObjectId);
+    const internalPath = {
+      [STATUS_PATH]: "/status",
+      [RESERVATION_PATH]: "/reserve",
+      [EXHAUSTED_PATH]: "/exhausted",
+    }[url.pathname];
     try {
-      return await durableObject.fetch(`https://quota.internal${url.pathname.slice(3).replace(/^/, "/")}`, {
+      return await durableObject.fetch(`https://quota.internal${internalPath}`, {
         method: request.method,
       });
     } catch {
