@@ -51,7 +51,7 @@ describe("best-effort interaction storage", () => {
       testEnv,
     );
 
-    expect(response.status).toBe(202);
+    expect(response.status, await response.clone().text()).toBe(202);
     expect(stored).toHaveLength(1);
     expect(stored[0].source_code).toContain("sumar_1");
     expect(await statusResponse.json()).toMatchObject({ exhausted: false });
@@ -60,7 +60,7 @@ describe("best-effort interaction storage", () => {
   it("retains only the 200 most recent interaction records", async () => {
     for (let sequence = 1; sequence <= 201; sequence += 1) {
       const response = await saveInteraction(sequence);
-      expect(response.status).toBe(202);
+      expect(response.status, await response.clone().text()).toBe(202);
     }
 
     const durableObjectId = env.DAILY_BUDGET.idFromName(durableObjectName);

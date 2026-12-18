@@ -1,6 +1,7 @@
 const STATUS_PATH = "/v1/status";
 const RESERVATION_PATH = "/v1/reservations";
 const EXHAUSTED_PATH = "/v1/exhausted";
+const INTERACTIONS_PATH = "/v1/interactions";
 const RESERVATION_NEURONS = 232;
 const DAILY_NEURON_BUDGET = 8_000;
 const DURABLE_OBJECT_NAME = "error-explainer-daily-budget";
@@ -30,7 +31,14 @@ function hasValidSecret(providedSecret, expectedSecret) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (![STATUS_PATH, RESERVATION_PATH, EXHAUSTED_PATH].includes(url.pathname)) {
+    if (
+      ![
+        STATUS_PATH,
+        RESERVATION_PATH,
+        EXHAUSTED_PATH,
+        INTERACTIONS_PATH,
+      ].includes(url.pathname)
+    ) {
       return jsonResponse({ error: { code: "not_found" } }, 404);
     }
 
@@ -58,10 +66,15 @@ export default {
       [STATUS_PATH]: "/status",
       [RESERVATION_PATH]: "/reserve",
       [EXHAUSTED_PATH]: "/exhausted",
+      [INTERACTIONS_PATH]: "/interactions",
     }[url.pathname];
     try {
+      const body =
+        url.pathname === INTERACTIONS_PATH ? await request.text() : undefined;
       return await durableObject.fetch(`https://quota.internal${internalPath}`, {
         method: request.method,
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body,
       });
     } catch {
       return jsonResponse({ error: { code: "quota_unavailable" } }, 503);
@@ -81,10 +94,28 @@ export class DailyNeuronBudget {
         exhausted INTEGER NOT NULL DEFAULT 0 CHECK (exhausted IN (0, 1))
       )
     `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS explainer_interactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        exercise_identifier TEXT NOT NULL,
+        source_code TEXT NOT NULL,
+        error_summary TEXT NOT NULL,
+        explanation_json TEXT,
+        failure_code TEXT,
+        model_version TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        schema_version TEXT NOT NULL
+      )
+    `);
   }
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/interactions" && request.method === "POST") {
+      return this.storeInteraction(request);
+    }
+
     if (url.pathname === "/status" && request.method === "GET") {
       const utcDate = new Date().toISOString().slice(0, 10);
       this.resetForDate(utcDate);
@@ -179,5 +210,70 @@ export class DailyNeuronBudget {
       "SELECT reserved_neurons, exhausted FROM daily_neuron_budget WHERE id = 1 AND utc_date = ?",
       utcDate,
     ).toArray()[0] ?? { reserved_neurons: 0, exhausted: 0 };
+  }
+
+  async storeInteraction(request) {
+    let interaction;
+    try {
+      interaction = await request.json();
+    } catch {
+      return jsonResponse({ error: { code: "invalid_interaction" } }, 400);
+    }
+
+    const requiredFields = [
+      "timestamp",
+      "exercise_identifier",
+      "source_code",
+      "error_summary",
+      "model_version",
+      "prompt_version",
+      "schema_version",
+    ];
+    if (
+      !interaction ||
+      typeof interaction !== "object" ||
+      Array.isArray(interaction) ||
+      requiredFields.some((field) => typeof interaction[field] !== "string") ||
+      (interaction.explanation !== null &&
+        typeof interaction.explanation !== "object")
+    ) {
+      return jsonResponse({ error: { code: "invalid_interaction" } }, 400);
+    }
+
+    const explanationJson = interaction.explanation
+      ? JSON.stringify(interaction.explanation)
+      : null;
+    if (
+      interaction.source_code.length > 10_000 ||
+      interaction.error_summary.length > 2_000 ||
+      (explanationJson?.length ?? 0) > 4_000
+    ) {
+      return jsonResponse({ error: { code: "interaction_too_large" } }, 413);
+    }
+
+    this.sql.exec(
+      `INSERT INTO explainer_interactions (
+         timestamp, exercise_identifier, source_code, error_summary,
+         explanation_json, failure_code, model_version, prompt_version, schema_version
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      interaction.timestamp,
+      interaction.exercise_identifier,
+      interaction.source_code,
+      interaction.error_summary,
+      explanationJson,
+      typeof interaction.failure_code === "string"
+        ? interaction.failure_code.slice(0, 100)
+        : null,
+      interaction.model_version,
+      interaction.prompt_version,
+      interaction.schema_version,
+    );
+    this.sql.exec(`
+      DELETE FROM explainer_interactions
+      WHERE id NOT IN (
+        SELECT id FROM explainer_interactions ORDER BY id DESC LIMIT 200
+      )
+    `);
+    return jsonResponse({ stored: true }, 202);
   }
 }
