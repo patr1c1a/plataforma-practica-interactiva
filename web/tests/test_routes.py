@@ -142,6 +142,31 @@ class TestWebRoutes(unittest.TestCase):
         self.assertNotIn("Explain this error", response.text)
 
     @patch("web.app.routers.exercises.run_tests")
+    def test_syntax_error_hides_explainer_when_quota_status_cannot_be_checked(
+        self, run_tests_mock
+    ) -> None:
+        run_tests_mock.return_value = {
+            "status": "syntax_error",
+            "failed_cases": [],
+            "raw_output": "SyntaxError: invalid syntax",
+        }
+
+        with patch.object(
+            exercises_router_module,
+            "get_error_explainer_quota_status",
+            side_effect=RuntimeError("quota service unavailable"),
+            create=True,
+        ):
+            response = self.client.post(
+                "/exercises/numeros/menor/run",
+                data={"code": "def menor(:"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('type="checkbox"', response.text)
+        self.assertNotIn("Explain this error", response.text)
+
+    @patch("web.app.routers.exercises.run_tests")
     def test_run_exercise_endpoint_rate_limit_returns_429(self, run_tests_mock) -> None:
         run_tests_mock.return_value = {
             "status": "pass",
