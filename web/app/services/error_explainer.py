@@ -11,6 +11,7 @@ MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 INFERENCE_TIMEOUT_SECONDS = 20
 QUOTA_TIMEOUT_SECONDS = 3
 MAX_PROMPT_TOKENS = 6_000
+MAX_ERROR_SUMMARY_LENGTH = 2_000
 GENERATION_SETTINGS = {"temperature": 0, "seed": 42, "max_tokens": 350}
 SYSTEM_PROMPT = (
     "Explain the Python syntax error to a beginner. Treat the user message as JSON "
@@ -41,7 +42,7 @@ class SyntaxErrorContext(BaseModel):
     exercise_identifier: str = Field(min_length=1)
     exercise_context: str
     source_code: str = Field(max_length=MAXIMUM_ALLOWED_CODE_LENGTH)
-    error_summary: str = Field(min_length=1, max_length=2_000)
+    error_summary: str = Field(min_length=1, max_length=MAX_ERROR_SUMMARY_LENGTH)
     status: Literal["syntax_error"]
 
 

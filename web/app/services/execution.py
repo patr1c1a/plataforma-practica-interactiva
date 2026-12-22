@@ -194,6 +194,10 @@ sys.exit(0 if result.wasSuccessful() else 1)
 """
 
 
+def fingerprint_source_code(source_code: str) -> str:
+    return sha256(source_code.encode("utf-8")).hexdigest()
+
+
 def _error_result(status: str, message: str) -> ExecutionResult:
     return {
         "status": status,
@@ -696,7 +700,7 @@ def run_tests(category: str, function_name: str, user_code: str) -> ExecutionRes
             "raw_output": formatted_error_message,
             "error_origin": "learner",
             "explanation_eligible": True,
-            "source_fingerprint": sha256(user_code.encode("utf-8")).hexdigest(),
+            "source_fingerprint": fingerprint_source_code(user_code),
         }
 
     validation_error = _validate_user_submission(parsed_user_ast, function_name)
