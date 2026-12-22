@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 runtime/tmp/
+runtime/tokenizers/
 .env
 venv
 docs

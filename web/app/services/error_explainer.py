@@ -97,7 +97,14 @@ class ExplainerConfiguration:
             raise ExplainerError("disabled")
 
 
-def check_prompt_size(body: dict, count_tokens: Callable[[list[dict[str, str]], dict], int]) -> None:
+def check_prompt_size(
+    body: dict, count_tokens: Callable[[list[dict[str, str]], dict], int] | None = None
+) -> None:
+    if count_tokens is None:
+        from web.app.services.explainer_tokenizer import count_prompt_tokens
+
+        count_tokens = count_prompt_tokens
+
     try:
         tokens = count_tokens(
             body["messages"], body["response_format"]["json_schema"]

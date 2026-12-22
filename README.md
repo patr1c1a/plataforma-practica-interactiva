@@ -347,3 +347,5 @@ Si se agota la cuota diaria del proveedor, el explicador de errores queda deshab
 El Worker y sus pruebas están en `cloudflare/src` y `cloudflare/test`.
 
 La función se controla con `ERROR_EXPLAINER_ENABLED` (por defecto: `false`). También usa `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` y `ERROR_EXPLAINER_CONTEXT_SIGNING_KEY`.
+
+Para preparar el explicador, guarda el [tokenizador fijado de Llama 3.3](https://huggingface.co/unsloth/Llama-3.3-70B-Instruct/resolve/99cd0d2c829e92a67c844f9144c2509632e5c87f/tokenizer.json) en `runtime/tokenizers/llama-3.3.json` en cada entorno que use la función. La aplicación comprueba el archivo antes de usarlo para estimar el tamaño de la solicitud.
