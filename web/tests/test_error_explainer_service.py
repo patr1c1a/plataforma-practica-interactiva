@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from pydantic import ValidationError
@@ -6,6 +7,7 @@ from web.app.services.error_explainer import (
     ExplainRequest,
     Explanation,
     SyntaxErrorContext,
+    build_model_request,
 )
 
 
@@ -67,3 +69,32 @@ class TestExplainerContracts(unittest.TestCase):
         ):
             with self.subTest(field=field), self.assertRaises(ValidationError):
                 Explanation.model_validate(EXPLANATION | {field: "x" * (limit + 1)})
+
+
+class TestModelRequest(unittest.TestCase):
+    def setUp(self):
+        self.context = SyntaxErrorContext(
+            exercise_identifier="numeros/sumar",
+            exercise_context="Devuelve la suma de dos números.",
+            source_code="def sumar(a, b)  # Mensaje del alumno\n    return a + b",
+            error_summary="SyntaxError: expected ':'",
+            status="syntax_error",
+        )
+        self.request = build_model_request(self.context)
+
+    def test_separates_run_data_from_instructions_and_requires_spanish_output(self):
+        system, user = self.request["messages"]
+        self.assertEqual(system["role"], "system")
+        self.assertIn("Write all learner-facing text in Spanish.", system["content"])
+        self.assertNotIn("Mensaje del alumno", system["content"])
+        self.assertEqual(user["role"], "user")
+        self.assertEqual(json.loads(user["content"]), self.context.model_dump())
+
+    def test_requests_the_explanation_schema_with_the_planned_generation_settings(self):
+        self.assertEqual(self.request["response_format"], {
+            "type": "json_schema",
+            "json_schema": Explanation.model_json_schema(),
+        })
+        self.assertEqual(self.request["temperature"], 0)
+        self.assertEqual(self.request["seed"], 42)
+        self.assertEqual(self.request["max_tokens"], 350)
