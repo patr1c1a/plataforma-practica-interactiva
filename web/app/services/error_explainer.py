@@ -1,3 +1,5 @@
+import os
+import re
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from web.app.services.execution import MAXIMUM_ALLOWED_CODE_LENGTH
@@ -65,3 +67,29 @@ def build_model_request(context: SyntaxErrorContext) -> dict:
         },
         **GENERATION_SETTINGS,
     }
+
+
+class ExplainerError(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class ExplainerConfiguration:
+    def __init__(self):
+        self.account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        self.api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+        self.worker_url = os.getenv("QUOTA_WORKER_URL", "").strip().rstrip("/")
+        self.worker_secret = os.getenv("QUOTA_WORKER_SHARED_SECRET", "").strip()
+
+    def check(self) -> None:
+        enabled = os.getenv("ERROR_EXPLAINER_ENABLED", "").strip().lower()
+        if (
+            enabled not in {"1", "true", "yes"}
+            or not re.fullmatch(r"[a-fA-F0-9]{32}", self.account_id)
+            or not self.api_token
+            or not self.worker_secret
+            or not os.getenv("ERROR_EXPLAINER_CONTEXT_SIGNING_KEY", "").strip()
+            or not re.fullmatch(r"https://[a-zA-Z0-9.-]+", self.worker_url)
+        ):
+            raise ExplainerError("disabled")

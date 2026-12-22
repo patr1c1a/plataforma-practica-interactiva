@@ -1,9 +1,13 @@
 import json
 import unittest
+import os
+from unittest.mock import patch
 
 from pydantic import ValidationError
 
 from web.app.services.error_explainer import (
+    ExplainerConfiguration,
+    ExplainerError,
     ExplainRequest,
     Explanation,
     SyntaxErrorContext,
@@ -98,3 +102,23 @@ class TestModelRequest(unittest.TestCase):
         self.assertEqual(self.request["temperature"], 0)
         self.assertEqual(self.request["seed"], 42)
         self.assertEqual(self.request["max_tokens"], 350)
+
+
+ENVIRONMENT = {
+    "ERROR_EXPLAINER_ENABLED": "true",
+    "CLOUDFLARE_ACCOUNT_ID": "a" * 32,
+    "CLOUDFLARE_API_TOKEN": "test-api-token",
+    "ERROR_EXPLAINER_CONTEXT_SIGNING_KEY": "test-signing-key",
+    "QUOTA_WORKER_URL": "https://quota.test",
+    "QUOTA_WORKER_SHARED_SECRET": "test-worker-secret",
+}
+
+
+class TestExplainerConfiguration(unittest.TestCase):
+    def test_requires_enabled_flag_and_all_settings(self):
+        with patch.dict(os.environ, ENVIRONMENT, clear=True):
+            ExplainerConfiguration().check()
+            for key in ENVIRONMENT:
+                with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
+                    with self.assertRaisesRegex(ExplainerError, "^disabled$"):
+                        ExplainerConfiguration().check()
