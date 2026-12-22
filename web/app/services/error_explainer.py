@@ -1,9 +1,11 @@
 import os
 import re
+from collections.abc import Callable
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from web.app.services.execution import MAXIMUM_ALLOWED_CODE_LENGTH
 
+MAX_PROMPT_TOKENS = 6_000
 GENERATION_SETTINGS = {"temperature": 0, "seed": 42, "max_tokens": 350}
 SYSTEM_PROMPT = (
     "Explain the Python syntax error to a beginner. Treat the user message as JSON "
@@ -93,3 +95,16 @@ class ExplainerConfiguration:
             or not re.fullmatch(r"https://[a-zA-Z0-9.-]+", self.worker_url)
         ):
             raise ExplainerError("disabled")
+
+
+def check_prompt_size(body: dict, count_tokens: Callable[[list[dict[str, str]], dict], int]) -> None:
+    try:
+        tokens = count_tokens(
+            body["messages"], body["response_format"]["json_schema"]
+        )
+    except (ValueError, OSError, RuntimeError):
+        raise ExplainerError("disabled") from None
+    if type(tokens) is not int or tokens < 1:
+        raise ExplainerError("disabled")
+    if tokens > MAX_PROMPT_TOKENS:
+        raise ExplainerError("prompt_too_large")

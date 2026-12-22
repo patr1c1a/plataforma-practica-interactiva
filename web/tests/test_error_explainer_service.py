@@ -12,6 +12,7 @@ from web.app.services.error_explainer import (
     Explanation,
     SyntaxErrorContext,
     build_model_request,
+    check_prompt_size,
 )
 
 
@@ -122,3 +123,11 @@ class TestExplainerConfiguration(unittest.TestCase):
                 with self.subTest(key=key), patch.dict(os.environ, {key: ""}):
                     with self.assertRaisesRegex(ExplainerError, "^disabled$"):
                         ExplainerConfiguration().check()
+
+
+class TestPromptSize(unittest.TestCase):
+    def test_rejects_one_token_over_the_limit(self):
+        body = {"messages": [], "response_format": {"json_schema": {}}}
+        check_prompt_size(body, lambda messages, schema: 6_000)
+        with self.assertRaisesRegex(ExplainerError, "^prompt_too_large$"):
+            check_prompt_size(body, lambda messages, schema: 6_001)
