@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from hashlib import sha256
 from pathlib import Path
 from typing import TypedDict
 
@@ -98,6 +99,9 @@ class ExecutionResult(TypedDict, total=False):
     status: str
     raw_output: str
     failed_cases: list[str]
+    error_origin: str
+    explanation_eligible: bool
+    source_fingerprint: str
 
 UNITTEST_RUNNER_FILENAME = "_run_selected_tests.py"
 SUBTESTS_EXECUTED_MARKER = "SUBTESTS_EXECUTED:"
@@ -687,7 +691,13 @@ def run_tests(category: str, function_name: str, user_code: str) -> ExecutionRes
             f"Error de sintaxis en la línea {syntax_error.lineno}:\n"
             f"{syntax_error.msg}"
         )
-        return _error_result("syntax_error", formatted_error_message)
+        return {
+            "status": "syntax_error",
+            "raw_output": formatted_error_message,
+            "error_origin": "learner",
+            "explanation_eligible": True,
+            "source_fingerprint": sha256(user_code.encode("utf-8")).hexdigest(),
+        }
 
     validation_error = _validate_user_submission(parsed_user_ast, function_name)
     if validation_error:

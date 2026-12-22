@@ -1,5 +1,6 @@
 import unittest
 import subprocess
+from hashlib import sha256
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -28,6 +29,24 @@ class TestExecutionService(unittest.TestCase):
 
         self.assertEqual(result["status"], "syntax_error")
         self.assertIn("Error de sintaxis", result["raw_output"])
+        self.assertEqual(result["error_origin"], "learner")
+        self.assertIs(result["explanation_eligible"], True)
+
+    def test_parser_error_fingerprint_uses_exact_submitted_code(self) -> None:
+        original_code = "# número\r\ndef menor(a, b)\r\n    return a\r\n"
+        edited_code = original_code.replace("\r\n", "\n")
+
+        original = run_tests("numeros", "menor", original_code)
+        edited = run_tests("numeros", "menor", edited_code)
+
+        self.assertEqual(original["raw_output"], edited["raw_output"])
+        self.assertEqual(
+            original["source_fingerprint"], sha256(original_code.encode("utf-8")).hexdigest()
+        )
+        self.assertEqual(
+            edited["source_fingerprint"], sha256(edited_code.encode("utf-8")).hexdigest()
+        )
+        self.assertNotEqual(original["source_fingerprint"], edited["source_fingerprint"])
 
     def test_execution_timeout_defaults_to_10_seconds_outside_production(self) -> None:
         with (
@@ -64,6 +83,8 @@ class TestExecutionService(unittest.TestCase):
 
         self.assertEqual(result["status"], "error")
         self.assertIn("No está permitido importar", result["raw_output"])
+        self.assertFalse(result.get("explanation_eligible", False))
+        self.assertNotIn("source_fingerprint", result)
 
     def test_requires_target_function_to_exist(self) -> None:
         result = run_tests(
@@ -163,6 +184,8 @@ class TestExecutionService(unittest.TestCase):
             )
 
         self.assertEqual(result["status"], "fail")
+        self.assertFalse(result.get("explanation_eligible", False))
+        self.assertNotIn("source_fingerprint", result)
         self.assertGreater(len(result["failed_cases"]), 1)
         self.assertNotIn("RuntimeError: La operacion solicitada", result["raw_output"])
 
