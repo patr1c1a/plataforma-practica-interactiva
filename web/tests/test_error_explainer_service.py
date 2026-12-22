@@ -163,8 +163,14 @@ class TestQuotaReservation(unittest.TestCase):
 class TestErrorExplainerIntegration(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, ENVIRONMENT, clear=True))
+        self.enterContext(patch("web.app.services.error_explainer._provider_exhausted_date", None))
+        self.enterContext(patch("web.app.services.error_explainer._exhaustion_notification_pending", False))
+        self.utc_date = self.enterContext(
+            patch("web.app.services.error_explainer._utc_date", return_value="2026-12-22")
+        )
         self.requests = []
         self.reservation = httpx.Response(200, json={"allowed": True})
+        self.exhaustion_notice = httpx.Response(200, json={"exhausted": True, "utc_date": "2026-12-22"})
         self.provider = httpx.Response(
             200, json={"success": True, "result": {"response": EXPLANATION}}
         )
@@ -180,6 +186,10 @@ class TestErrorExplainerIntegration(unittest.TestCase):
 
     def send(self, request):
         self.requests.append(request)
+        if request.url.path == "/v1/exhausted":
+            if isinstance(self.exhaustion_notice, Exception):
+                raise self.exhaustion_notice
+            return self.exhaustion_notice
         if request.url.host == "quota.test":
             if isinstance(self.reservation, Exception):
                 raise self.reservation
@@ -270,7 +280,6 @@ class TestErrorExplainerIntegration(unittest.TestCase):
 
     def test_only_429_with_code_3036_signals_daily_provider_exhaustion(self):
         for status, number, code in (
-            (429, 3036, "provider_quota"),
             (429, 9999, "provider_unavailable"),
             (401, 3036, "provider_auth"),
             (500, 3036, "provider_failure"),
@@ -282,6 +291,37 @@ class TestErrorExplainerIntegration(unittest.TestCase):
                 })
                 self.assert_error(code)
                 self.assertEqual(len(self.requests), 2)
+
+    def test_reports_daily_exhaustion_and_blocks_inference_until_next_utc_day(self):
+        success = self.provider
+        self.provider = httpx.Response(429, json={"errors": [{"code": 3036}]})
+        self.assert_error("provider_quota")
+        notice = self.requests[-1]
+        self.assertEqual(str(notice.url), "https://quota.test/v1/exhausted")
+        self.assertEqual(notice.method, "POST")
+        self.assertEqual(notice.headers["authorization"], "Bearer test-worker-secret")
+        self.assertEqual(notice.content, b"")
+
+        self.requests.clear()
+        self.provider = success
+        self.assert_error("provider_quota")
+        self.assertEqual(self.requests, [])
+
+        self.utc_date.return_value = "2026-12-23"
+        self.assertEqual(self.explain().model_dump(), EXPLANATION)
+        self.assertEqual(len(self.requests), 2)
+
+    def test_retries_failed_exhaustion_notification_without_reserving_or_calling_the_model(self):
+        self.exhaustion_notice = httpx.ReadTimeout("private-data")
+        self.provider = httpx.Response(429, json={"errors": [{"code": 3036}]})
+        self.assert_error("provider_quota")
+        self.assertEqual(self.requests[-1].url.path, "/v1/exhausted")
+        self.requests.clear()
+
+        self.exhaustion_notice = httpx.Response(200, json={"exhausted": True, "utc_date": "2026-12-22"})
+        self.assert_error("provider_quota")
+        self.assert_error("provider_quota")
+        self.assertEqual([request.url.path for request in self.requests], ["/v1/exhausted"])
 
     def test_provider_timeout_is_not_retried(self):
         self.provider = httpx.ReadTimeout("private-data")

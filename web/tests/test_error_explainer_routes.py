@@ -170,31 +170,20 @@ class TestErrorExplainerRoutes(unittest.TestCase):
         self.assertIn('data-status="error"', response.text)
         self.assertNotIn("data-result-context", response.text)
 
-    def test_provider_quota_error_marks_shared_state_and_returns_generic_message(
-        self,
-    ) -> None:
+    def test_provider_quota_error_returns_generic_message(self) -> None:
+        source_code = "def menor("
+        result = run_tests("numeros", "menor", source_code)
+        run_id, token = issue_run_context("numeros", "menor", result, b"test-signing-key")
         with (
-            patch.object(
-                exercises_router_module,
-                "verify_error_explainer_context",
-                return_value={"status": "syntax_error"},
-                create=True,
+            patch.dict(os.environ, self.explainer_env),
+            patch(
+                "web.app.services.error_explainer.ErrorExplainer.explain",
+                side_effect=ExplainerError("provider_quota"),
             ),
-            patch.object(
-                exercises_router_module,
-                "explain_error",
-                side_effect=RuntimeError("Cloudflare error 3036"),
-                create=True,
-            ),
-            patch.object(
-                exercises_router_module,
-                "mark_error_explainer_quota_exhausted",
-                create=True,
-            ) as mark_exhausted_mock,
         ):
             response = self.client.post(
                 "/exercises/numeros/menor/explain",
-                json=self._request_payload(),
+                json={"run_id": run_id, "result_context": token, "source_code": source_code, "consent": True},
             )
 
         self.assertEqual(response.status_code, 503)
@@ -209,7 +198,6 @@ class TestErrorExplainerRoutes(unittest.TestCase):
         )
         self.assertNotIn("3036", response.text)
         self.assertNotIn("neurona", response.text.lower())
-        mark_exhausted_mock.assert_called_once_with()
 
     def test_analytics_write_failure_does_not_change_successful_explanation(
         self,

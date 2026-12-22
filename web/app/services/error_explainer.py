@@ -2,6 +2,8 @@ import json
 import os
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime
+from threading import Lock
 from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -12,6 +14,9 @@ INFERENCE_TIMEOUT_SECONDS = 20
 QUOTA_TIMEOUT_SECONDS = 3
 MAX_PROMPT_TOKENS = 6_000
 MAX_ERROR_SUMMARY_LENGTH = 2_000
+_exhaustion_lock = Lock()
+_provider_exhausted_date: str | None = None
+_exhaustion_notification_pending = False
 GENERATION_SETTINGS = {"temperature": 0, "seed": 42, "max_tokens": 350}
 SYSTEM_PROMPT = (
     "Explain the Python syntax error to a beginner. Treat the user message as JSON "
@@ -145,6 +150,45 @@ def reserve_quota(client: httpx.Client, settings: ExplainerConfiguration) -> Non
         raise ExplainerError("quota_unavailable") from None
 
 
+def _utc_date() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+def _notify_quota_worker(
+    client: httpx.Client, settings: ExplainerConfiguration, exhausted_date: str
+) -> bool:
+    try:
+        response = client.post(
+            f"{settings.worker_url}/v1/exhausted",
+            headers={"Authorization": f"Bearer {settings.worker_secret}"},
+            timeout=QUOTA_TIMEOUT_SECONDS,
+            follow_redirects=False,
+        )
+        data = response.json() if response.status_code == 200 else None
+        return (
+            isinstance(data, dict)
+            and data.get("exhausted") is True
+            and data.get("utc_date") == exhausted_date
+        )
+    except (httpx.HTTPError, ValueError, RecursionError):
+        return False
+
+
+def _check_daily_exhaustion(
+    client: httpx.Client, settings: ExplainerConfiguration, *, newly_exhausted: bool = False
+) -> None:
+    global _provider_exhausted_date, _exhaustion_notification_pending
+    with _exhaustion_lock:
+        today = _utc_date()
+        if newly_exhausted and _provider_exhausted_date != today:
+            _provider_exhausted_date = today
+            _exhaustion_notification_pending = True
+        if _provider_exhausted_date == today:
+            if _exhaustion_notification_pending:
+                _exhaustion_notification_pending = not _notify_quota_worker(client, settings, today)
+            raise ExplainerError("provider_quota")
+
+
 def _parse_response(response: httpx.Response) -> Explanation:
     if response.status_code in (401, 403):
         raise ExplainerError("provider_auth")
@@ -194,6 +238,7 @@ class ErrorExplainer:
         settings.check()
         body = build_model_request(context)
         check_prompt_size(body, self.count_tokens)
+        _check_daily_exhaustion(self.client, settings)
         reserve_quota(self.client, settings)
         try:
             response = self.client.post(
@@ -207,4 +252,9 @@ class ErrorExplainer:
             raise ExplainerError("provider_timeout") from None
         except httpx.HTTPError:
             raise ExplainerError("provider_failure") from None
-        return _parse_response(response)
+        try:
+            return _parse_response(response)
+        except ExplainerError as error:
+            if error.code == "provider_quota":
+                _check_daily_exhaustion(self.client, settings, newly_exhausted=True)
+            raise
