@@ -3,6 +3,7 @@ import unittest
 import os
 from unittest.mock import patch
 
+import httpx
 from pydantic import ValidationError
 
 from web.app.services.error_explainer import (
@@ -13,6 +14,7 @@ from web.app.services.error_explainer import (
     SyntaxErrorContext,
     build_model_request,
     check_prompt_size,
+    reserve_quota,
 )
 
 
@@ -131,3 +133,27 @@ class TestPromptSize(unittest.TestCase):
         check_prompt_size(body, lambda messages, schema: 6_000)
         with self.assertRaisesRegex(ExplainerError, "^prompt_too_large$"):
             check_prompt_size(body, lambda messages, schema: 6_001)
+
+
+class TestQuotaReservation(unittest.TestCase):
+    def test_requires_an_explicit_worker_reservation(self):
+        with patch.dict(os.environ, ENVIRONMENT, clear=True):
+            self.check_worker_responses()
+
+    def check_worker_responses(self):
+        for status, payload, code in (
+            (200, {"allowed": True}, None),
+            (200, {"allowed": "true"}, "quota_unavailable"),
+            (429, {"allowed": False}, "budget_exhausted"),
+            (503, {}, "quota_unavailable"),
+        ):
+            with self.subTest(status=status, payload=payload):
+                transport = httpx.MockTransport(
+                    lambda request: httpx.Response(status, json=payload)
+                )
+                with httpx.Client(transport=transport) as client:
+                    if code is None:
+                        reserve_quota(client, ExplainerConfiguration())
+                    else:
+                        with self.assertRaisesRegex(ExplainerError, f"^{code}$"):
+                            reserve_quota(client, ExplainerConfiguration())

@@ -2,9 +2,11 @@ import os
 import re
 from collections.abc import Callable
 from typing import Literal
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from web.app.services.execution import MAXIMUM_ALLOWED_CODE_LENGTH
 
+QUOTA_TIMEOUT_SECONDS = 3
 MAX_PROMPT_TOKENS = 6_000
 GENERATION_SETTINGS = {"temperature": 0, "seed": 42, "max_tokens": 350}
 SYSTEM_PROMPT = (
@@ -115,3 +117,22 @@ def check_prompt_size(
         raise ExplainerError("disabled")
     if tokens > MAX_PROMPT_TOKENS:
         raise ExplainerError("prompt_too_large")
+
+
+def reserve_quota(client: httpx.Client, settings: ExplainerConfiguration) -> None:
+    try:
+        response = client.post(
+            f"{settings.worker_url}/v1/reservations",
+            headers={"Authorization": f"Bearer {settings.worker_secret}"},
+            timeout=QUOTA_TIMEOUT_SECONDS,
+            follow_redirects=False,
+        )
+        if response.status_code == 429:
+            raise ExplainerError("budget_exhausted")
+        if response.status_code != 200:
+            raise ExplainerError("quota_unavailable")
+        data = response.json()
+        if not isinstance(data, dict) or data.get("allowed") is not True:
+            raise ExplainerError("quota_unavailable")
+    except (httpx.HTTPError, ValueError, RecursionError):
+        raise ExplainerError("quota_unavailable") from None
