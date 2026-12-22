@@ -9,6 +9,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
+from web.app.services.error_explainer import ExplainerConfiguration, ExplainerError
+from web.app.services.error_explainer_context import issue_run_context
 from web.app.services.execution import run_tests
 from web.app.services.exercise_catalog import (
     CATEGORY_TITLES,
@@ -444,11 +446,24 @@ def run_exercise(
     finally:
         _finish_execution()
 
+    signed_run = None
+    if result.get("explanation_eligible") is True:
+        settings = ExplainerConfiguration()
+        try:
+            settings.check()
+        except ExplainerError:
+            signed_run = None
+        else:
+            signed_run = issue_run_context(
+                category, function_name, result, settings.context_signing_key
+            )
+
     return templates.TemplateResponse(
         request,
         "fragments/execution_result.html",
         {
             "request": request,
             "result": result,
+            "signed_run": signed_run,
         },
     )

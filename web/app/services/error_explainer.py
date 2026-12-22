@@ -89,6 +89,9 @@ class ExplainerConfiguration:
         self.api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
         self.worker_url = os.getenv("QUOTA_WORKER_URL", "").strip().rstrip("/")
         self.worker_secret = os.getenv("QUOTA_WORKER_SHARED_SECRET", "").strip()
+        self.context_signing_key = os.getenv(
+            "ERROR_EXPLAINER_CONTEXT_SIGNING_KEY", ""
+        ).strip().encode("utf-8")
 
     def check(self) -> None:
         enabled = os.getenv("ERROR_EXPLAINER_ENABLED", "").strip().lower()
@@ -97,7 +100,7 @@ class ExplainerConfiguration:
             or not re.fullmatch(r"[a-fA-F0-9]{32}", self.account_id)
             or not self.api_token
             or not self.worker_secret
-            or not os.getenv("ERROR_EXPLAINER_CONTEXT_SIGNING_KEY", "").strip()
+            or not self.context_signing_key
             or not re.fullmatch(r"https://[a-zA-Z0-9.-]+", self.worker_url)
         ):
             raise ExplainerError("disabled")

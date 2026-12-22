@@ -1,4 +1,5 @@
-<div id="execution-status" data-status="{{ result.status }}">
+<div id="execution-status" data-status="{{ result.status }}"
+    {% if signed_run %}data-run-id="{{ signed_run[0] }}" data-result-context="{{ signed_run[1] }}"{% endif %}>
     {% if result.status == "syntax_error" %}
         <h3 style="color: darkred;">⚠️ Error de sintaxis</h3>
     {% elif result.status == "pass" %}
