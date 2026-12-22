@@ -5,12 +5,13 @@ from collections import deque
 from threading import Lock
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
+from pydantic import ValidationError
 
-from web.app.services.error_explainer import ExplainerConfiguration, ExplainerError
-from web.app.services.error_explainer_context import issue_run_context
+from web.app.services.error_explainer import ExplainRequest, ExplainerConfiguration, ExplainerError
+from web.app.services.error_explainer_context import issue_run_context, verify_run_context
 from web.app.services.execution import run_tests
 from web.app.services.exercise_catalog import (
     CATEGORY_TITLES,
@@ -41,6 +42,10 @@ TRUSTED_PROXY_IPS = {
 }
 SAFE_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 INLINE_CODE_PATTERN = re.compile(r"`([^`]+)`")
+# Allows JSON escaping for the code and room for the signed token.
+MAX_EXPLAIN_BODY_BYTES = 96_000
+EXPLAIN_UNAVAILABLE_MESSAGE = "El servicio de explicación no está disponible. Intenta de nuevo más tarde."
+EXPLAIN_REQUEST_TOO_LARGE_MESSAGE = "La solicitud de explicación es demasiado grande."
 
 
 def _render_inline_docstring_code(text: str | None) -> Markup:
@@ -467,3 +472,44 @@ def run_exercise(
             "signed_run": signed_run,
         },
     )
+
+
+def _explain_error(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code, content={"error": {"code": code, "message": message}}
+    )
+
+
+@router.post("/exercises/{category}/{function_name}/explain")
+async def explain_exercise_error(request: Request, category: str, function_name: str):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_EXPLAIN_BODY_BYTES:
+            return _explain_error(413, "request_too_large", EXPLAIN_REQUEST_TOO_LARGE_MESSAGE)
+        body.extend(chunk)
+
+    try:
+        payload = ExplainRequest.model_validate_json(body)
+    except ValidationError as error:
+        if any(
+            item["loc"] == ("source_code",) and item["type"] == "string_too_long"
+            for item in error.errors(include_input=False)
+        ):
+            return _explain_error(413, "request_too_large", EXPLAIN_REQUEST_TOO_LARGE_MESSAGE)
+        return _explain_error(400, "invalid_request", "La solicitud de explicación no es válida.")
+
+    if not payload.consent:
+        return _explain_error(403, "consent_required", "Debes dar tu consentimiento para explicar este error.")
+
+    settings = ExplainerConfiguration()
+    try:
+        settings.check()
+    except ExplainerError:
+        return _explain_error(503, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
+
+    try:
+        verify_run_context(payload, category, function_name, settings.context_signing_key)
+    except ExplainerError:
+        return _explain_error(400, "invalid_context", "Vuelve a ejecutar el código para explicar este error.")
+
+    return _explain_error(503, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)

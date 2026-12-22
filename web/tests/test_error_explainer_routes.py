@@ -8,7 +8,8 @@ try:
     from fastapi.testclient import TestClient
     from web.app.routers import exercises as exercises_router_module
     from web.app.services.error_explainer import ExplainRequest
-    from web.app.services.error_explainer_context import verify_run_context
+    from web.app.services.error_explainer_context import issue_run_context, verify_run_context
+    from web.app.services.execution import run_tests
     from web.main import app
 
     HAS_FASTAPI_STACK = True
@@ -41,6 +42,55 @@ class TestErrorExplainerRoutes(unittest.TestCase):
             "source_code": "def menor(:",
             "consent": True,
         }
+
+    def test_explain_request_requires_explicit_consent(self) -> None:
+        for consent_fields in ({}, {"consent": False}):
+            with self.subTest(consent=consent_fields):
+                payload = self._request_payload()
+                del payload["consent"]
+                payload.update(consent_fields)
+                response = self.client.post("/exercises/numeros/menor/explain", json=payload)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()["error"]["code"], "consent_required")
+
+    def test_explain_request_rejects_invalid_json_and_extra_fields(self) -> None:
+        url = "/exercises/numeros/menor/explain"
+        for response in (
+            self.client.post(url, content=b"{", headers={"Content-Type": "application/json"}),
+            self.client.post(url, json={**self._request_payload(), "error_summary": "Made up"}),
+        ):
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json()["error"]["code"], "invalid_request")
+
+    def test_explain_request_rejects_oversized_body_and_solution(self) -> None:
+        url = "/exercises/numeros/menor/explain"
+        for source_code in ("x" * 10_001, "x" * 100_000):
+            with self.subTest(length=len(source_code)):
+                response = self.client.post(url, json={**self._request_payload(), "source_code": source_code})
+                self.assertEqual(response.status_code, 413)
+                self.assertEqual(response.json()["error"]["code"], "request_too_large")
+
+    def test_explain_request_checks_token_and_code_when_enabled(self) -> None:
+        source_code = "def menor(a, b)\n    return a"
+        result = run_tests("numeros", "menor", source_code)
+        run_id, token = issue_run_context("numeros", "menor", result, b"test-signing-key")
+        payload = {"run_id": run_id, "result_context": token, "source_code": source_code, "consent": True}
+        with patch.dict(os.environ, self.explainer_env):
+            url = "/exercises/numeros/menor/explain"
+            for changes in ({"source_code": source_code + "\n"}, {"result_context": "bad-token"}):
+                with self.subTest(fields=tuple(changes)):
+                    response = self.client.post(url, json={**payload, **changes})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json()["error"]["code"], "invalid_context")
+            response = self.client.post(url, json=payload)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["error"]["code"], "unavailable")
+
+    def test_explain_request_returns_unavailable_when_disabled(self) -> None:
+        with patch.dict(os.environ, {**self.explainer_env, "ERROR_EXPLAINER_ENABLED": ""}):
+            response = self.client.post("/exercises/numeros/menor/explain", json=self._request_payload())
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["error"]["code"], "unavailable")
 
     def test_run_returns_signed_context_for_the_exact_submission(self) -> None:
         source_code = "# número\r\ndef menor(a, b)\r\n    return a\r\n"
