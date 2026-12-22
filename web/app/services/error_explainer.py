@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from collections.abc import Callable
@@ -6,6 +7,8 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from web.app.services.execution import MAXIMUM_ALLOWED_CODE_LENGTH
 
+MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+INFERENCE_TIMEOUT_SECONDS = 20
 QUOTA_TIMEOUT_SECONDS = 3
 MAX_PROMPT_TOKENS = 6_000
 GENERATION_SETTINGS = {"temperature": 0, "seed": 42, "max_tokens": 350}
@@ -136,3 +139,68 @@ def reserve_quota(client: httpx.Client, settings: ExplainerConfiguration) -> Non
             raise ExplainerError("quota_unavailable")
     except (httpx.HTTPError, ValueError, RecursionError):
         raise ExplainerError("quota_unavailable") from None
+
+
+def _parse_response(response: httpx.Response) -> Explanation:
+    if response.status_code in (401, 403):
+        raise ExplainerError("provider_auth")
+    if response.status_code == 429:
+        try:
+            data = response.json()
+            errors = data.get("errors") if isinstance(data, dict) else None
+        except (ValueError, RecursionError):
+            errors = None
+        if isinstance(errors, list) and any(
+            isinstance(item, dict) and item.get("code") == 3036 for item in errors
+        ):
+            raise ExplainerError("provider_quota")
+        raise ExplainerError("provider_unavailable")
+    if response.status_code != 200:
+        raise ExplainerError("provider_failure")
+
+    try:
+        envelope = response.json()
+        if not isinstance(envelope, dict) or envelope.get("success") is not True:
+            raise ExplainerError("provider_failure")
+        result = envelope.get("result")
+        if not isinstance(result, dict):
+            raise ExplainerError("invalid_response")
+        if result.get("finish_reason") == "content_filter":
+            raise ExplainerError("provider_blocked")
+        if result.get("finish_reason") not in (None, "stop") or result.get("tool_calls"):
+            raise ExplainerError("invalid_response")
+        output = result.get("response")
+        if isinstance(output, dict):
+            output = json.dumps(output)
+        if not isinstance(output, str):
+            raise ExplainerError("invalid_response")
+        return Explanation.model_validate_json(output)
+    except (ValueError, RecursionError):
+        raise ExplainerError("invalid_response") from None
+
+
+
+class ErrorExplainer:
+    def __init__(self, client: httpx.Client, count_tokens: Callable[[list[dict[str, str]], dict], int] | None = None):
+        self.client = client
+        self.count_tokens = count_tokens
+
+    def explain(self, context: SyntaxErrorContext) -> Explanation:
+        settings = ExplainerConfiguration()
+        settings.check()
+        body = build_model_request(context)
+        check_prompt_size(body, self.count_tokens)
+        reserve_quota(self.client, settings)
+        try:
+            response = self.client.post(
+                f"https://api.cloudflare.com/client/v4/accounts/{settings.account_id}/ai/run/{MODEL}",
+                headers={"Authorization": f"Bearer {settings.api_token}"},
+                json=body,
+                timeout=INFERENCE_TIMEOUT_SECONDS,
+                follow_redirects=False,
+            )
+        except httpx.TimeoutException:
+            raise ExplainerError("provider_timeout") from None
+        except httpx.HTTPError:
+            raise ExplainerError("provider_failure") from None
+        return _parse_response(response)
