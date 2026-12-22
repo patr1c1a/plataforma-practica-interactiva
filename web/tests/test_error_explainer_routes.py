@@ -8,6 +8,7 @@ try:
     from fastapi.testclient import TestClient
     from web.app.routers import exercises as exercises_router_module
     from web.app.services.error_explainer import ExplainRequest
+    from web.app.services.error_explainer import Explanation, ExplainerError
     from web.app.services.error_explainer_context import issue_run_context, verify_run_context
     from web.app.services.execution import run_tests
     from web.main import app
@@ -34,6 +35,9 @@ class TestErrorExplainerRoutes(unittest.TestCase):
 
     def setUp(self) -> None:
         exercises_router_module._reset_run_guards_for_tests()
+        request_history = patch.object(exercises_router_module, "_explain_requests_by_client", {})
+        request_history.start()
+        self.addCleanup(request_history.stop)
 
     def _request_payload(self) -> dict:
         return {
@@ -82,9 +86,47 @@ class TestErrorExplainerRoutes(unittest.TestCase):
                     response = self.client.post(url, json={**payload, **changes})
                     self.assertEqual(response.status_code, 400)
                     self.assertEqual(response.json()["error"]["code"], "invalid_context")
-            response = self.client.post(url, json=payload)
-            self.assertEqual(response.status_code, 503)
-            self.assertEqual(response.json()["error"]["code"], "unavailable")
+            explanation = Explanation(
+                error_type="invalid_syntax", meaning="Faltan los dos puntos.",
+                likely_cause="La cabecera quedó incompleta.", concept="Definición de funciones.",
+                suggested_fix="Añade los dos puntos.", hint="Revisa el final de la primera línea.",
+                confidence="high",
+            )
+            with patch("web.app.services.error_explainer.ErrorExplainer.explain", return_value=explanation) as explain:
+                response = self.client.post(url, json=payload)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"run_id": run_id, "explanation": explanation.model_dump()})
+                context = explain.call_args.args[0]
+                self.assertEqual(context.source_code, source_code)
+                self.assertEqual(context.error_summary, result["raw_output"])
+                self.assertIn("def menor(", context.exercise_context)
+                self.assertEqual(context.exercise_identifier, "numeros/menor")
+                second_response = self.client.post(url, json=payload)
+                self.assertEqual(second_response.status_code, 429)
+                explain.assert_called_once()
+
+    def test_explain_request_enforces_capacity_and_hourly_limit_after_timeouts(self) -> None:
+        source_code = "def menor("
+        result = run_tests("numeros", "menor", source_code)
+        run_id, token = issue_run_context("numeros", "menor", result, b"test-signing-key")
+        payload = {"run_id": run_id, "result_context": token, "source_code": source_code, "consent": True}
+        with (
+            patch.dict(os.environ, self.explainer_env),
+            patch("web.app.services.error_explainer.ErrorExplainer.explain", side_effect=ExplainerError("provider_timeout")) as explain,
+            patch.object(exercises_router_module, "EXPLAIN_MAX_CONCURRENT_CALLS", 1),
+            patch.object(exercises_router_module, "EXPLAIN_COOLDOWN_SECONDS", 0),
+        ):
+            with patch.object(exercises_router_module, "_explain_inflight_calls", 1):
+                response = self.client.post("/exercises/numeros/menor/explain", json=payload)
+                self.assertEqual(response.status_code, 503)
+                explain.assert_not_called()
+            for _ in range(10):
+                response = self.client.post("/exercises/numeros/menor/explain", json=payload)
+                self.assertEqual(response.status_code, 504)
+                self.assertEqual(response.json()["error"]["code"], "timeout")
+            response = self.client.post("/exercises/numeros/menor/explain", json=payload)
+            self.assertEqual(response.status_code, 429)
+        self.assertEqual(explain.call_count, 10)
 
     def test_explain_request_returns_unavailable_when_disabled(self) -> None:
         with patch.dict(os.environ, {**self.explainer_env, "ERROR_EXPLAINER_ENABLED": ""}):

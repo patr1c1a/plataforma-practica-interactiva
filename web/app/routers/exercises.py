@@ -4,14 +4,26 @@ import time
 from collections import deque
 from threading import Lock
 
+import httpx
 from fastapi import APIRouter, Form, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 from pydantic import ValidationError
 
-from web.app.services.error_explainer import ExplainRequest, ExplainerConfiguration, ExplainerError
-from web.app.services.error_explainer_context import issue_run_context, verify_run_context
+from web.app.services.error_explainer import (
+    ErrorExplainer,
+    ExplainRequest,
+    ExplainerConfiguration,
+    ExplainerError,
+    SyntaxErrorContext,
+)
+from web.app.services.error_explainer_context import (
+    SignedRunContext,
+    issue_run_context,
+    verify_run_context,
+)
 from web.app.services.execution import run_tests
 from web.app.services.exercise_catalog import (
     CATEGORY_TITLES,
@@ -46,6 +58,16 @@ INLINE_CODE_PATTERN = re.compile(r"`([^`]+)`")
 MAX_EXPLAIN_BODY_BYTES = 96_000
 EXPLAIN_UNAVAILABLE_MESSAGE = "El servicio de explicación no está disponible. Intenta de nuevo más tarde."
 EXPLAIN_REQUEST_TOO_LARGE_MESSAGE = "La solicitud de explicación es demasiado grande."
+EXPLAIN_RATE_LIMIT_MESSAGE = "Demasiadas solicitudes de explicación. Intenta de nuevo más tarde."
+EXPLAIN_COOLDOWN_SECONDS = 15
+EXPLAIN_RATE_WINDOW_SECONDS = 3600
+EXPLAIN_MAX_REQUESTS = 10
+EXPLAIN_MAX_CONCURRENT_CALLS = 2
+EXPLAIN_MAX_TRACKED_CLIENTS = 2000
+
+_explain_lock = Lock()
+_explain_requests_by_client: dict[str, deque[float]] = {}
+_explain_inflight_calls = 0
 
 
 def _render_inline_docstring_code(text: str | None) -> Markup:
@@ -480,6 +502,72 @@ def _explain_error(status_code: int, code: str, message: str) -> JSONResponse:
     )
 
 
+def _start_explanation(client_id: str) -> None:
+    global _explain_inflight_calls
+    with _explain_lock:
+        now = time.monotonic()
+        cutoff = now - EXPLAIN_RATE_WINDOW_SECONDS
+        stale_clients = []
+        for tracked_client, requests in _explain_requests_by_client.items():
+            while requests and requests[0] <= cutoff:
+                requests.popleft()
+            if not requests:
+                stale_clients.append(tracked_client)
+        for stale_client in stale_clients:
+            del _explain_requests_by_client[stale_client]
+
+        requests = _explain_requests_by_client.get(client_id)
+        if requests and (
+            len(requests) >= EXPLAIN_MAX_REQUESTS or now - requests[-1] < EXPLAIN_COOLDOWN_SECONDS
+        ):
+            raise ExplainerError("rate_limited")
+        if _explain_inflight_calls >= EXPLAIN_MAX_CONCURRENT_CALLS or (
+            requests is None and len(_explain_requests_by_client) >= EXPLAIN_MAX_TRACKED_CLIENTS
+        ):
+            raise ExplainerError("overloaded")
+
+        _explain_requests_by_client.setdefault(client_id, deque()).append(now)
+        _explain_inflight_calls += 1
+
+
+def _explain_verified_run(
+    claims: SignedRunContext, source_code: str, client_id: str
+) -> JSONResponse:
+    global _explain_inflight_calls
+    try:
+        details = exercise_repository.get_function_details(claims.category, claims.function_name)
+    except (CategoryNotFoundError, FunctionNotFoundError):
+        return _explain_error(400, "invalid_context", "Vuelve a ejecutar el código para explicar este error.")
+
+    context = SyntaxErrorContext(
+        exercise_identifier=f"{claims.category}/{claims.function_name}",
+        exercise_context=f"{details['signature'].strip()}\n{details['docstring'] or ''}",
+        source_code=source_code,
+        error_summary=claims.error_summary,
+        status=claims.status,
+    )
+    try:
+        _start_explanation(client_id)
+        try:
+            with httpx.Client() as client:
+                explanation = ErrorExplainer(client).explain(context)
+        finally:
+            with _explain_lock:
+                _explain_inflight_calls -= 1
+    except ExplainerError as error:
+        if error.code in {"rate_limited", "budget_exhausted"}:
+            return _explain_error(429, "rate_limited", EXPLAIN_RATE_LIMIT_MESSAGE)
+        if error.code == "prompt_too_large":
+            return _explain_error(413, "request_too_large", EXPLAIN_REQUEST_TOO_LARGE_MESSAGE)
+        if error.code == "provider_timeout":
+            return _explain_error(504, "timeout", EXPLAIN_UNAVAILABLE_MESSAGE)
+        if error.code in {"disabled", "overloaded", "provider_quota", "quota_unavailable"}:
+            return _explain_error(503, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
+        return _explain_error(502, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
+
+    return JSONResponse({"run_id": claims.run_id, "explanation": explanation.model_dump()})
+
+
 @router.post("/exercises/{category}/{function_name}/explain")
 async def explain_exercise_error(request: Request, category: str, function_name: str):
     body = bytearray()
@@ -508,8 +596,10 @@ async def explain_exercise_error(request: Request, category: str, function_name:
         return _explain_error(503, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
 
     try:
-        verify_run_context(payload, category, function_name, settings.context_signing_key)
+        claims = verify_run_context(payload, category, function_name, settings.context_signing_key)
     except ExplainerError:
         return _explain_error(400, "invalid_context", "Vuelve a ejecutar el código para explicar este error.")
 
-    return _explain_error(503, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
+    return await run_in_threadpool(
+        _explain_verified_run, claims, payload.source_code, _get_client_identifier(request)
+    )
