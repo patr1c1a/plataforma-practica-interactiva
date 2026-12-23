@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 from collections.abc import Callable
@@ -10,6 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from web.app.services.execution import MAXIMUM_ALLOWED_CODE_LENGTH
 
 MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+PROMPT_VERSION = "1"
+SCHEMA_VERSION = "1"
+logger = logging.getLogger(__name__)
 INFERENCE_TIMEOUT_SECONDS = 20
 QUOTA_TIMEOUT_SECONDS = 3
 MAX_PROMPT_TOKENS = 6_000
@@ -148,6 +152,38 @@ def reserve_quota(client: httpx.Client, settings: ExplainerConfiguration) -> Non
             raise ExplainerError("quota_unavailable")
     except (httpx.HTTPError, ValueError, RecursionError):
         raise ExplainerError("quota_unavailable") from None
+
+
+def store_interaction(
+    settings: ExplainerConfiguration,
+    context: SyntaxErrorContext,
+    outcome: Explanation | str,
+) -> None:
+    payload = {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "exercise_identifier": context.exercise_identifier,
+        "source_code": context.source_code,
+        "error_summary": context.error_summary,
+        "explanation": outcome.model_dump() if isinstance(outcome, Explanation) else None,
+        "failure_code": outcome if isinstance(outcome, str) else None,
+        "model_version": MODEL,
+        "prompt_version": PROMPT_VERSION,
+        "schema_version": SCHEMA_VERSION,
+    }
+    try:
+        with httpx.Client() as client:
+            response = client.post(
+                f"{settings.worker_url}/v1/interactions",
+                headers={"Authorization": f"Bearer {settings.worker_secret}"},
+                json=payload,
+                timeout=QUOTA_TIMEOUT_SECONDS,
+                follow_redirects=False,
+            )
+        if response.status_code == 202:
+            return
+    except (httpx.HTTPError, ValueError):
+        pass
+    logger.warning("explainer_interaction_write_failed")
 
 
 def _utc_date() -> str:

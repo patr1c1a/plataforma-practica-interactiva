@@ -1,14 +1,18 @@
+import json
 import os
 import re
 import unittest
 from html import unescape
 from unittest.mock import patch
 
+import httpx
+
 try:
     from fastapi.testclient import TestClient
     from web.app.routers import exercises as exercises_router_module
     from web.app.services.error_explainer import ExplainRequest
     from web.app.services.error_explainer import Explanation, ExplainerError
+    from web.app.services.error_explainer import store_interaction
     from web.app.services.error_explainer_context import issue_run_context, verify_run_context
     from web.app.services.execution import run_tests
     from web.main import app
@@ -38,6 +42,9 @@ class TestErrorExplainerRoutes(unittest.TestCase):
         request_history = patch.object(exercises_router_module, "_explain_requests_by_client", {})
         request_history.start()
         self.addCleanup(request_history.stop)
+        self.interaction_writer = self.enterContext(
+            patch.object(exercises_router_module, "store_interaction")
+        )
 
     def _request_payload(self) -> dict:
         return {
@@ -212,34 +219,53 @@ class TestErrorExplainerRoutes(unittest.TestCase):
             "confidence": "high",
         }
 
-        with (
-            patch.object(
-                exercises_router_module,
-                "verify_error_explainer_context",
-                return_value={"status": "syntax_error"},
-                create=True,
-            ),
-            patch.object(
-                exercises_router_module,
-                "explain_error",
-                return_value=explanation,
-                create=True,
-            ),
-            patch.object(
-                exercises_router_module,
-                "store_error_explainer_interaction",
-                side_effect=RuntimeError("analytics storage unavailable"),
-                create=True,
-            ) as store_interaction_mock,
-        ):
-            response = self.client.post(
-                "/exercises/numeros/menor/explain",
-                json=self._request_payload(),
-            )
+        self.check_analytics_record(Explanation.model_validate(explanation), 200)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json(),
-            {"run_id": "run-123", "explanation": explanation},
-        )
-        store_interaction_mock.assert_called_once()
+    def test_analytics_stores_normalized_failure_without_provider_details(self) -> None:
+        self.check_analytics_record(ExplainerError("provider_timeout"), 504)
+
+    def check_analytics_record(self, outcome: Explanation | ExplainerError, status_code: int) -> None:
+        self.interaction_writer.side_effect = store_interaction
+        source_code = "def menor("
+        result = run_tests("numeros", "menor", source_code)
+        run_id, token = issue_run_context("numeros", "menor", result, b"test-signing-key")
+        payload = {"run_id": run_id, "result_context": token, "source_code": source_code, "consent": True}
+        requests = []
+
+        def fail_storage(request):
+            requests.append(request)
+            raise httpx.ReadTimeout("private provider data")
+
+        client_class = httpx.Client
+        with (
+            patch.dict(os.environ, self.explainer_env),
+            patch("web.app.services.error_explainer.ErrorExplainer.explain") as explain,
+            patch("httpx.Client", side_effect=lambda: client_class(transport=httpx.MockTransport(fail_storage))),
+            self.assertLogs("web.app.services.error_explainer", level="WARNING") as logs,
+        ):
+            if isinstance(outcome, ExplainerError):
+                explain.side_effect = outcome
+            else:
+                explain.return_value = outcome
+            response = self.client.post("/exercises/numeros/menor/explain", json=payload)
+
+        self.assertEqual(response.status_code, status_code)
+        self.assertEqual(logs.records[0].getMessage(), "explainer_interaction_write_failed")
+        self.assertEqual(len(requests), 1)
+        request = requests[0]
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(str(request.url), "https://quota.example.com/v1/interactions")
+        self.assertEqual(request.headers["authorization"], "Bearer test-worker-secret")
+        record = json.loads(request.content)
+        self.assertEqual(record["source_code"], source_code)
+        self.assertEqual(record["exercise_identifier"], "numeros/menor")
+        self.assertEqual(record["error_summary"], result["raw_output"])
+        self.assertNotIn("private provider data", response.text)
+        self.assertNotIn("test-worker-secret", request.content.decode())
+        if isinstance(outcome, ExplainerError):
+            self.assertEqual(record["failure_code"], "provider_timeout")
+            self.assertIsNone(record["explanation"])
+        else:
+            self.assertEqual(response.json(), {"run_id": run_id, "explanation": outcome.model_dump()})
+            self.assertEqual(record["explanation"], outcome.model_dump())
+            self.assertIsNone(record["failure_code"])

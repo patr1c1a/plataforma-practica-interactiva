@@ -5,7 +5,7 @@ from collections import deque
 from threading import Lock
 
 import httpx
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, BackgroundTasks, Form, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
@@ -18,6 +18,7 @@ from web.app.services.error_explainer import (
     ExplainerConfiguration,
     ExplainerError,
     SyntaxErrorContext,
+    store_interaction,
 )
 from web.app.services.error_explainer_context import (
     SignedRunContext,
@@ -531,7 +532,11 @@ def _start_explanation(client_id: str) -> None:
 
 
 def _explain_verified_run(
-    claims: SignedRunContext, source_code: str, client_id: str
+    claims: SignedRunContext,
+    source_code: str,
+    client_id: str,
+    settings: ExplainerConfiguration,
+    background_tasks: BackgroundTasks,
 ) -> JSONResponse:
     global _explain_inflight_calls
     try:
@@ -555,6 +560,8 @@ def _explain_verified_run(
             with _explain_lock:
                 _explain_inflight_calls -= 1
     except ExplainerError as error:
+        if error.code.startswith("provider_") or error.code == "invalid_response":
+            background_tasks.add_task(store_interaction, settings, context, error.code)
         if error.code in {"rate_limited", "budget_exhausted"}:
             return _explain_error(429, "rate_limited", EXPLAIN_RATE_LIMIT_MESSAGE)
         if error.code == "prompt_too_large":
@@ -565,11 +572,14 @@ def _explain_verified_run(
             return _explain_error(503, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
         return _explain_error(502, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
 
+    background_tasks.add_task(store_interaction, settings, context, explanation)
     return JSONResponse({"run_id": claims.run_id, "explanation": explanation.model_dump()})
 
 
 @router.post("/exercises/{category}/{function_name}/explain")
-async def explain_exercise_error(request: Request, category: str, function_name: str):
+async def explain_exercise_error(
+    request: Request, category: str, function_name: str, background_tasks: BackgroundTasks
+):
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > MAX_EXPLAIN_BODY_BYTES:
@@ -601,5 +611,6 @@ async def explain_exercise_error(request: Request, category: str, function_name:
         return _explain_error(400, "invalid_context", "Vuelve a ejecutar el código para explicar este error.")
 
     return await run_in_threadpool(
-        _explain_verified_run, claims, payload.source_code, _get_client_identifier(request)
+        _explain_verified_run, claims, payload.source_code, _get_client_identifier(request),
+        settings, background_tasks,
     )
