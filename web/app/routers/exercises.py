@@ -18,6 +18,7 @@ from web.app.services.error_explainer import (
     ExplainerConfiguration,
     ExplainerError,
     SyntaxErrorContext,
+    is_daily_quota_exhausted,
     store_interaction,
 )
 from web.app.services.error_explainer_context import (
@@ -475,16 +476,20 @@ def run_exercise(
         _finish_execution()
 
     signed_run = None
+    daily_quota_exhausted = False
     if result.get("explanation_eligible") is True:
         settings = ExplainerConfiguration()
         try:
             settings.check()
+            with httpx.Client() as client:
+                daily_quota_exhausted = is_daily_quota_exhausted(client, settings)
         except ExplainerError:
             signed_run = None
         else:
-            signed_run = issue_run_context(
-                category, function_name, result, settings.context_signing_key
-            )
+            if not daily_quota_exhausted:
+                signed_run = issue_run_context(
+                    category, function_name, result, settings.context_signing_key
+                )
 
     return templates.TemplateResponse(
         request,
@@ -493,6 +498,7 @@ def run_exercise(
             "request": request,
             "result": result,
             "signed_run": signed_run,
+            "daily_quota_exhausted": daily_quota_exhausted,
         },
     )
 

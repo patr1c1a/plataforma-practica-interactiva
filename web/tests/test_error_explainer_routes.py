@@ -143,7 +143,10 @@ class TestErrorExplainerRoutes(unittest.TestCase):
 
     def test_run_returns_signed_context_for_the_exact_submission(self) -> None:
         source_code = "# número\r\ndef menor(a, b)\r\n    return a\r\n"
-        with patch.dict(os.environ, self.explainer_env, clear=True):
+        with (
+            patch.dict(os.environ, self.explainer_env, clear=True),
+            patch.object(exercises_router_module, "is_daily_quota_exhausted", return_value=False),
+        ):
             response = self.client.post("/exercises/numeros/menor/run", data={"code": source_code})
 
         self.assertEqual(response.status_code, 200)

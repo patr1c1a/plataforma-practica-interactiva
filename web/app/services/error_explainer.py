@@ -225,6 +225,34 @@ def _check_daily_exhaustion(
             raise ExplainerError("provider_quota")
 
 
+def is_daily_quota_exhausted(client: httpx.Client, settings: ExplainerConfiguration) -> bool:
+    try:
+        _check_daily_exhaustion(client, settings)
+    except ExplainerError as error:
+        if error.code == "provider_quota":
+            return True
+        raise
+
+    try:
+        response = client.get(
+            f"{settings.worker_url}/v1/status",
+            headers={"Authorization": f"Bearer {settings.worker_secret}"},
+            timeout=QUOTA_TIMEOUT_SECONDS,
+            follow_redirects=False,
+        )
+        data = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, RecursionError):
+        raise ExplainerError("quota_unavailable") from None
+
+    if (
+        not isinstance(data, dict)
+        or type(data.get("exhausted")) is not bool
+        or data.get("utc_date") != _utc_date()
+    ):
+        raise ExplainerError("quota_unavailable")
+    return data["exhausted"]
+
+
 def _parse_response(response: httpx.Response) -> Explanation:
     if response.status_code in (401, 403):
         raise ExplainerError("provider_auth")

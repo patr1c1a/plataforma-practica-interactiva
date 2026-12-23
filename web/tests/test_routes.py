@@ -115,22 +115,12 @@ class TestWebRoutes(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('data-status="pass"', response.text)
 
-    @patch("web.app.routers.exercises.run_tests")
-    def test_syntax_error_hides_explainer_controls_when_daily_quota_is_unavailable(
-        self, run_tests_mock
-    ) -> None:
-        run_tests_mock.return_value = {
-            "status": "syntax_error",
-            "failed_cases": [],
-            "raw_output": "SyntaxError: invalid syntax",
-        }
-
-        with patch.object(
-            exercises_router_module,
-            "get_error_explainer_quota_status",
-            return_value={"exhausted": True},
-            create=True,
+    def test_syntax_error_hides_explainer_controls_when_daily_quota_is_unavailable(self) -> None:
+        with (
+            patch.object(exercises_router_module, "ExplainerConfiguration") as settings,
+            patch.object(exercises_router_module, "is_daily_quota_exhausted", return_value=True) as status,
         ):
+            settings.return_value.context_signing_key = b"test-signing-key"
             response = self.client.post(
                 "/exercises/numeros/menor/run",
                 data={"code": "def menor(:"},
@@ -138,31 +128,29 @@ class TestWebRoutes(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("El servicio de explicación no está disponible por hoy.", response.text)
+        self.assertNotIn("data-result-context", response.text)
+        status.assert_called_once()
         self.assertNotIn('type="checkbox"', response.text)
         self.assertNotIn("Explain this error", response.text)
 
-    @patch("web.app.routers.exercises.run_tests")
-    def test_syntax_error_hides_explainer_when_quota_status_cannot_be_checked(
-        self, run_tests_mock
-    ) -> None:
-        run_tests_mock.return_value = {
-            "status": "syntax_error",
-            "failed_cases": [],
-            "raw_output": "SyntaxError: invalid syntax",
-        }
-
-        with patch.object(
-            exercises_router_module,
-            "get_error_explainer_quota_status",
-            side_effect=RuntimeError("quota service unavailable"),
-            create=True,
+    def test_syntax_error_hides_explainer_when_quota_status_cannot_be_checked(self) -> None:
+        with (
+            patch.object(exercises_router_module, "ExplainerConfiguration") as settings,
+            patch.object(
+                exercises_router_module,
+                "is_daily_quota_exhausted",
+                side_effect=exercises_router_module.ExplainerError("quota_unavailable"),
+            ) as status,
         ):
+            settings.return_value.context_signing_key = b"test-signing-key"
             response = self.client.post(
                 "/exercises/numeros/menor/run",
                 data={"code": "def menor(:"},
             )
 
         self.assertEqual(response.status_code, 200)
+        self.assertNotIn("data-result-context", response.text)
+        status.assert_called_once()
         self.assertNotIn('type="checkbox"', response.text)
         self.assertNotIn("Explain this error", response.text)
 

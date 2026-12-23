@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from web.app.services.error_explainer import (
     ErrorExplainer,
+    is_daily_quota_exhausted,
     ExplainerConfiguration,
     ExplainerError,
     ExplainRequest,
@@ -200,6 +201,27 @@ class TestErrorExplainerIntegration(unittest.TestCase):
 
     def explain(self):
         return ErrorExplainer(self.client, self.count_tokens).explain(self.context)
+
+    def test_daily_status_requires_an_authenticated_response_for_the_current_day(self):
+        settings = ExplainerConfiguration()
+        for exhausted in (False, True):
+            self.reservation = httpx.Response(200, json={"exhausted": exhausted, "utc_date": "2026-12-22"})
+            self.assertIs(is_daily_quota_exhausted(self.client, settings), exhausted)
+            request = self.requests[-1]
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(str(request.url), "https://quota.test/v1/status")
+            self.assertEqual(request.headers["authorization"], "Bearer test-worker-secret")
+            self.assertEqual(request.content, b"")
+
+        for response in (
+            httpx.ReadTimeout("private-data"),
+            httpx.Response(503),
+            httpx.Response(200, json={"exhausted": False, "utc_date": "2026-12-21"}),
+            httpx.Response(200, json={"exhausted": "false", "utc_date": "2026-12-22"}),
+        ):
+            self.reservation = response
+            with self.assertRaisesRegex(ExplainerError, "quota_unavailable"):
+                is_daily_quota_exhausted(self.client, settings)
 
     def assert_error(self, code):
         with self.assertRaises(ExplainerError) as caught:

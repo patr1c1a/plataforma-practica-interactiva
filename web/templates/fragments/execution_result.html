@@ -28,3 +28,7 @@
         {{ result.raw_output }}
     </pre>
 </details>
+
+{% if daily_quota_exhausted %}
+    <p role="status">El servicio de explicación no está disponible por hoy.</p>
+{% endif %}
