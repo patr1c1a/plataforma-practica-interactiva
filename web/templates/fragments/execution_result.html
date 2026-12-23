@@ -29,6 +29,16 @@
     </pre>
 </details>
 
-{% if daily_quota_exhausted %}
-    <p role="status">El servicio de explicación no está disponible por hoy.</p>
+{% if signed_run or daily_quota_exhausted %}
+    <section hx-history="false" {% if signed_run %}data-explain-url="{{ explain_url }}" hidden{% endif %}>
+        {% if signed_run %}
+            <label data-explain-consent>
+                <input type="checkbox">
+                Acepto enviar información al servidor para que me explique este error.
+            </label>
+        {% endif %}
+        <button type="button" data-explain-button disabled>Explicar este error</button>
+        <p data-explain-status role="status">{% if daily_quota_exhausted %}El servicio de explicación no está disponible por hoy.{% endif %}</p>
+        <div data-explain-answer></div>
+    </section>
 {% endif %}

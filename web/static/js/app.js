@@ -3,6 +3,83 @@
     let activeCodeEditor = null;
     let hasDropdownDocumentClickListener = false;
     let hasProgressPanelDocumentClickListener = false;
+    const codeByRunRequest = new WeakMap();
+
+    function isExerciseRunForm(element) {
+        return element?.tagName === "FORM" && element.getAttribute("hx-target") === "#result";
+    }
+
+    function initializeErrorExplanation(resultElement, sourceCode) {
+        const section = resultElement.querySelector("[data-explain-url]");
+        if (!section || typeof sourceCode !== "string") return;
+
+        const { runId, resultContext } = resultElement.querySelector("#execution-status").dataset;
+        const consentLabel = section.querySelector("[data-explain-consent]");
+        const consent = consentLabel.querySelector("input");
+        const button = section.querySelector("[data-explain-button]");
+        const status = section.querySelector("[data-explain-status]");
+        const answer = section.querySelector("[data-explain-answer]");
+        section.hidden = false;
+
+        consent.addEventListener("change", () => {
+            button.disabled = !consent.checked;
+        });
+
+        button.addEventListener("click", async () => {
+            if (!consent.checked || button.disabled) return;
+            button.disabled = true;
+            consent.disabled = true;
+            status.textContent = "Preparando la explicación…";
+            try {
+                const response = await fetch(section.dataset.explainUrl, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        run_id: runId,
+                        result_context: resultContext,
+                        source_code: sourceCode,
+                        consent: true
+                    })
+                });
+                const data = await response.json();
+                if (!section.isConnected) return;
+
+                if (response.headers.get("X-Explainer-Availability") === "unavailable-today") {
+                    consentLabel.remove();
+                    status.textContent = "El servicio de explicación no está disponible por hoy.";
+                    return;
+                }
+                if (!response.ok) {
+                    status.textContent = data.error?.message || "No se pudo obtener la explicación.";
+                } else if (data.run_id === runId && data.explanation) {
+                    const fields = {
+                        meaning: "Qué significa",
+                        likely_cause: "Causa probable",
+                        concept: "Concepto",
+                        suggested_fix: "Qué puedes revisar",
+                        hint: "Pista"
+                    };
+                    for (const [field, label] of Object.entries(fields)) {
+                        const line = document.createElement("p");
+                        line.textContent = `${label}: ${data.explanation[field]}`;
+                        answer.append(line);
+                    }
+                    consentLabel.remove();
+                    button.hidden = true;
+                    status.textContent = "Explicación lista.";
+                    return;
+                } else {
+                    status.textContent = "No se pudo obtener la explicación de este intento.";
+                }
+            } catch {
+                if (!section.isConnected) return;
+                status.textContent = "No se pudo obtener la explicación. Intenta de nuevo.";
+            }
+            consent.disabled = false;
+            button.disabled = !consent.checked;
+            button.textContent = "Reintentar explicación";
+        });
+    }
 
     function initializeApplication() {
         migrateExerciseCodeStorageToLocal();
@@ -750,6 +827,9 @@
 
             if (!statusContainer) return;
 
+            initializeErrorExplanation(resultElement, codeByRunRequest.get(event.detail.xhr));
+            codeByRunRequest.delete(event.detail.xhr);
+
             const categoryMatch = window.location.pathname.match(/exercises\/([^\/]+)\/([^\/]+)/);
             if (!categoryMatch) return;
 
@@ -772,14 +852,9 @@
 
     document.body.addEventListener("htmx:beforeRequest", function (event) {
         const requestSource = event.detail.elt;
-        if (!requestSource) return;
+        if (!isExerciseRunForm(requestSource)) return;
 
-        if (
-            requestSource.tagName !== "FORM" ||
-            requestSource.getAttribute("hx-target") !== "#result"
-        ) {
-            return;
-        }
+        codeByRunRequest.set(event.detail.xhr, event.detail.requestConfig.parameters.code);
 
         const resultContainer = document.getElementById("result");
         if (resultContainer) {
@@ -788,6 +863,7 @@
     });
 
     document.body.addEventListener("htmx:configRequest", function (event) {
+        if (!isExerciseRunForm(event.detail.elt)) return;
         const textarea = document.getElementById("code-editor");
 
         if (!textarea || !textarea._editorInstance) return;

@@ -158,6 +158,9 @@ class TestErrorExplainerRoutes(unittest.TestCase):
             "numeros", "menor", b"test-signing-key",
         )
         self.assertIn(claims.error_summary, unescape(response.text))
+        self.assertIn('data-explain-url="/exercises/numeros/menor/explain"', response.text)
+        self.assertIn('type="checkbox"', response.text)
+        self.assertRegex(response.text, r'<button[^>]+data-explain-button[^>]+disabled')
         self.assertNotIn("# número", response.text)
         self.assertNotIn("test-signing-key", response.text)
 
@@ -208,6 +211,7 @@ class TestErrorExplainerRoutes(unittest.TestCase):
         )
         self.assertNotIn("3036", response.text)
         self.assertNotIn("neurona", response.text.lower())
+        self.assertEqual(response.headers["x-explainer-availability"], "unavailable-today")
 
     def test_analytics_write_failure_does_not_change_successful_explanation(
         self,

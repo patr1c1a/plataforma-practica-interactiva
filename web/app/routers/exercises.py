@@ -498,6 +498,7 @@ def run_exercise(
             "request": request,
             "result": result,
             "signed_run": signed_run,
+            "explain_url": f"/exercises/{category}/{function_name}/explain" if signed_run else None,
             "daily_quota_exhausted": daily_quota_exhausted,
         },
     )
@@ -568,13 +569,18 @@ def _explain_verified_run(
     except ExplainerError as error:
         if error.code.startswith("provider_") or error.code == "invalid_response":
             background_tasks.add_task(store_interaction, settings, context, error.code)
-        if error.code in {"rate_limited", "budget_exhausted"}:
+        if error.code == "rate_limited":
             return _explain_error(429, "rate_limited", EXPLAIN_RATE_LIMIT_MESSAGE)
+        if error.code in {"budget_exhausted", "provider_quota"}:
+            status = 429 if error.code == "budget_exhausted" else 503
+            response = _explain_error(status, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
+            response.headers["X-Explainer-Availability"] = "unavailable-today"
+            return response
         if error.code == "prompt_too_large":
             return _explain_error(413, "request_too_large", EXPLAIN_REQUEST_TOO_LARGE_MESSAGE)
         if error.code == "provider_timeout":
             return _explain_error(504, "timeout", EXPLAIN_UNAVAILABLE_MESSAGE)
-        if error.code in {"disabled", "overloaded", "provider_quota", "quota_unavailable"}:
+        if error.code in {"disabled", "overloaded", "quota_unavailable"}:
             return _explain_error(503, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
         return _explain_error(502, "unavailable", EXPLAIN_UNAVAILABLE_MESSAGE)
 
