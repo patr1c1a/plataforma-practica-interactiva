@@ -6,3 +6,4 @@ runtime/tokenizers/
 venv
 docs
 node_modules/
+.wrangler/
