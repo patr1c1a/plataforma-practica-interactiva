@@ -349,3 +349,66 @@ El Worker y sus pruebas están en `cloudflare/src` y `cloudflare/test`.
 La función se controla con `ERROR_EXPLAINER_ENABLED` (por defecto: `false`). También usa `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` y `ERROR_EXPLAINER_CONTEXT_SIGNING_KEY`.
 
 Para preparar el explicador, guarda el [tokenizador fijado de Llama 3.3](https://huggingface.co/unsloth/Llama-3.3-70B-Instruct/resolve/99cd0d2c829e92a67c844f9144c2509632e5c87f/tokenizer.json) en `runtime/tokenizers/llama-3.3.json` en cada entorno que use la función. La aplicación comprueba el archivo antes de usarlo para estimar el tamaño de la solicitud.
+
+### Configuración inicial y prueba local en Windows
+
+1. Iniciar sesión en Cloudflare y verificar que la cuenta esté en **Workers Free**. Con Node.js y npm instalados, abrir PowerShell en la raíz del repositorio y ejecutar:
+
+   ```powershell
+   cd cloudflare
+   npx.cmd wrangler login
+   npx.cmd wrangler deploy
+   ```
+
+   Autorizar Wrangler en el navegador, seleccionar la cuenta si se solicita y elegir un subdominio `workers.dev` si todavía no hay uno. Copiar la URL HTTPS que muestra el despliegue. La configuración de `cloudflare/wrangler.jsonc` registra `DailyNeuronBudget` como un Durable Object con SQLite. En la primera solicitud autorizada, el Worker abre la instancia compartida y crea las tablas si aún no existen. Con este despliegue queda configurada la base de datos del explicador, sin pasos adicionales en el panel de Cloudflare. [Guía de despliegue](https://developers.cloudflare.com/workers/get-started/guide/) · [Migraciones de Durable Objects](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)
+
+2. En la misma ventana de PowerShell, crear el secreto compartido y guardarlo en el Worker. Después, comprobar que el Worker responde:
+
+   ```powershell
+   $env:QUOTA_WORKER_SHARED_SECRET = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+   $env:QUOTA_WORKER_SHARED_SECRET | npx.cmd wrangler secret put QUOTA_WORKER_SHARED_SECRET
+   $env:QUOTA_WORKER_URL = (Read-Host "URL HTTPS del Worker").TrimEnd("/")
+   Invoke-RestMethod -Uri "$env:QUOTA_WORKER_URL/v1/status" -Headers @{
+       Authorization = "Bearer $env:QUOTA_WORKER_SHARED_SECRET"
+   }
+   ```
+
+   Usar la URL base, sin `/v1/status`. El Worker recién creado debe devolver `exhausted: false` y la fecha UTC. Esta consulta no consume presupuesto de IA. Conservar el secreto compartido de forma segura si se va a usar en otra sesión o en Render. [Secretos de Workers](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+3. En el panel de Cloudflare, abrir **Workers AI → Use REST API** en la misma cuenta. Crear un token de Workers AI y copiar el ID de la cuenta. Introducir los valores en PowerShell. El token se usa para llamar al modelo y el secreto compartido del paso anterior se usa para consultar el Worker de cuota. [Configuración de la API de Workers AI](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)
+
+   ```powershell
+   $env:CLOUDFLARE_ACCOUNT_ID = Read-Host "ID de la cuenta de Cloudflare"
+   $aiToken = Read-Host "Token de Workers AI" -AsSecureString
+   $env:CLOUDFLARE_API_TOKEN = [System.Net.NetworkCredential]::new("", $aiToken).Password
+   Remove-Variable aiToken
+   ```
+
+4. Volver a la raíz del repositorio desde `cloudflare` e iniciar la aplicación. El ejemplo usa el entorno virtual `venv`. Esta configuración habilita el explicador solo para la app iniciada en esta terminal.
+
+   ```powershell
+   cd ..
+   $env:ERROR_EXPLAINER_CONTEXT_SIGNING_KEY = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+   $env:EXECUTION_SANDBOX_PROVIDER = "local"
+   $env:ERROR_EXPLAINER_ENABLED = "true"
+   .\venv\Scripts\python.exe -m uvicorn web.main:app --host 127.0.0.1 --port 8000
+   ```
+
+5. Abrir [el ejercicio `menor`](http://127.0.0.1:8000/exercises/numeros/menor) y ejecutar `def menor(numero1, numero2)` sin los dos puntos finales. Marcar la casilla de consentimiento y pulsar **Explicar este error**. Comprobar que la respuesta esté en español y explique que faltan los dos puntos. Corregir la cabecera, añadir `return min(numero1, numero2)` con la sangría correspondiente y volver a ejecutar. Los tests deben pasar y la explicación anterior debe desaparecer.
+
+### Evaluación antes de activar el explicador en producción
+
+Con la configuración anterior, detener Uvicorn con **Ctrl+C** y ejecutar estos comandos desde la raíz del repositorio. La evaluación usa 30 casos sintéticos y puede reservar hasta 6.960 Neurons. Usar un nombre nuevo para cada informe.
+
+```powershell
+New-Item -ItemType Directory -Force runtime/tmp | Out-Null
+.\venv\Scripts\python.exe -m web.evals.error_explainer_eval --live --output runtime/tmp/explainer-live.json
+```
+
+Completar los campos `review` de cada respuesta. Después, utilizar el siguiente comando para calcular el resultado sin hacer nuevas llamadas al modelo:
+
+```powershell
+.\venv\Scripts\python.exe -m web.evals.error_explainer_eval --review runtime/tmp/explainer-live.json --output runtime/tmp/explainer-scored.json
+```
+
+Mantener `ERROR_EXPLAINER_ENABLED=false` en producción hasta verificar la configuración y obtener `metrics.release_ready: true` en la evaluación revisada.
